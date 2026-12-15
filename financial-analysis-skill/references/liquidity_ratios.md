@@ -2,7 +2,7 @@
 
 **Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
 **Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
-**Phiên bản:** 1.2  
+**Phiên bản:** 1.3  
 **Vai trò trong Skill:** [financial_formulas.md](financial_formulas.md) quy định công thức tính toán chuẩn; tài liệu này hướng dẫn Skill sử dụng kết quả 4 chỉ tiêu khả năng thanh toán ngắn hạn để đánh giá mức độ an toàn thanh khoản, đối chiếu với mẫu so sánh cùng ngành và đưa ra nhận định tài chính có căn cứ dữ liệu.
 
 > **Lưu ý về dữ liệu:** Tài liệu này chỉ quy định phương pháp, công thức, khung diễn giải và kiểm thử bằng số liệu giả định/mô phỏng. Các ví dụ số học dưới đây **không phải** số liệu thực tế của `GMD`, `VSC`, `TMS`, `PVT` hoặc `HAH` và không được gộp vào mẫu ngành thật.
@@ -97,7 +97,7 @@ Toàn bộ tên biến tuân thủ [data_dictionary.md](data_dictionary.md) (ch�
 - **Đơn vị:** `money` (lưu theo đơn vị tiền chuẩn, ví dụ VND hoặc tỷ VND).
 - **Ví dụ giả định:** `550 - 400 = 150` tỷ VND (hoặc `150.000.000.000` VND nếu chuẩn lưu là VND).
 - **Phương pháp diễn giải:** `working_capital > 0` cho thấy một phần tài sản ngắn hạn được tài trợ bằng nguồn vốn dài hạn (vốn chủ sở hữu hoặc nợ dài hạn), tạo vùng đệm an toàn thanh khoản; tuy nhiên, vốn lưu động dương quá lớn cũng có thể phản ánh vốn bị ứ đọng ở hàng tồn kho hoặc khoản phải thu. Ngược lại, `working_capital < 0` hàm ý nợ ngắn hạn đang tài trợ cho một phần tài sản dài hạn — tín hiệu cần đánh giá kỹ cùng mô hình thu tiền, điều khoản thanh toán, kỳ hạn nợ và dòng tiền hoạt động. Lưu ý: không đánh đồng `working_capital` với vốn lưu động hoạt động thuần hay chu kỳ chuyển đổi tiền mặt (`CCC` tại [working_capital.md](working_capital.md)).
-- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu đủ `current_assets` và `current_liabilities` cùng ngày báo cáo (khi `current_liabilities >= 0`). Giữ nguyên giá trị âm nếu `0 <= current_assets < current_liabilities`; nếu `current_liabilities = 0` và `current_assets` hợp lệ thì `working_capital = current_assets`. Nếu `current_liabilities < 0` thì trả về `N/A` (`invalid_input` sau khi thống nhất mã trạng thái với `data_dictionary.md` và mã Python).
+- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu đủ `current_assets` và `current_liabilities` cùng ngày báo cáo (khi `current_liabilities >= 0`). Giữ nguyên giá trị âm nếu `0 <= current_assets < current_liabilities`; nếu `current_liabilities = 0` và `current_assets` hợp lệ thì `working_capital = current_assets`. Nếu `current_liabilities < 0` thì trả về `N/A` (`invalid_input`).
 
 ---
 
@@ -165,7 +165,7 @@ Sử dụng thống nhất bộ số liệu giả định từ [financial_formul
 ### 7.2. Quy trình 5 bước so sánh trung vị và tính tứ phân vị
 
 1. **Chuẩn hóa điều kiện:** Tính riêng từng chỉ tiêu, từng năm trên các doanh nghiệp có cùng định nghĩa biến, cùng ngày/kỳ báo cáo, cùng phạm vi BCTC và cùng đơn vị chuẩn.
-2. **Lọc quan sát hợp lệ:** Chỉ đưa vào tập tính trung vị các giá trị hữu hạn có `status = ok`. Loại bỏ toàn bộ giá trị `N/A`, `missing_input`, `zero_denominator`, `invalid_denominator`, `not_comparable` và dữ liệu mô phỏng (`SIM_LIQ_FULL`, `SIM_A`). Tuyệt đối **không** thay `N/A` bằng `0`.
+2. **Lọc quan sát hợp lệ:** Chỉ đưa vào tập tính trung vị các giá trị hữu hạn có `status = ok`. Loại bỏ toàn bộ giá trị `N/A`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable` và dữ liệu mô phỏng (`SIM_LIQ_FULL`, `SIM_A`). Tuyệt đối **không** thay `N/A` bằng `0`.
 3. **Tính thống kê phân vị trên số liệu chưa làm tròn:**
 
 | Công cụ | Phương pháp tính `industry_median`, `industry_q1`, `industry_q3` |
@@ -195,10 +195,10 @@ Giả sử `current_ratio` năm 2025 hoàn toàn giả định của 5 mã (đã
 | Tình huống ngoại lệ | Quy tắc xử lý đầu ra | Mã `status` chuẩn | Ghi chú / Cảnh báo (`warning`) |
 |---|---|---|---|
 | `current_liabilities = 0` | `current_ratio`, `quick_ratio`, `cash_ratio` trả về `N/A` (để trống `value`); `working_capital = current_assets` nếu `current_assets` hợp lệ | `zero_denominator` (cho 3 hệ số); `ok` (cho `working_capital`) | Ghi rõ nợ ngắn hạn bằng `0`; không gán `0` cho các hệ số. |
-| `current_liabilities < 0` | `current_ratio`, `quick_ratio`, `cash_ratio` trả về `N/A` (`invalid_denominator`); `working_capital` trả về `N/A` (`invalid_input`) sau khi thống nhất trạng thái với `data_dictionary.md` và mã Python | `invalid_denominator` (cho 3 hệ số); `invalid_input` (cho `working_capital`) | Nợ ngắn hạn âm là số dư bất thường, không dùng để tạo kết quả `working_capital` hợp lệ giả tạo; cần kiểm tra lại BCTC nguồn. |
+| `current_liabilities < 0` | `current_ratio`, `quick_ratio`, `cash_ratio` trả về `N/A` (`invalid_denominator`); `working_capital` trả về `N/A` (`invalid_input`) | `invalid_denominator` (cho 3 hệ số); `invalid_input` (cho `working_capital`) | Nợ ngắn hạn âm là số dư bất thường, không dùng để tạo kết quả `working_capital` hợp lệ giả tạo; cần kiểm tra lại BCTC nguồn. |
 | Thiếu một hoặc nhiều biến đầu vào (`inventory_end`, `cash`...) | Chỉ tiêu phụ thuộc trả về `N/A`; các chỉ tiêu đủ đầu vào vẫn tính bình thường | `missing_input` | Ví dụ thiếu `inventory_end` thì chỉ `quick_ratio = N/A`; không điền `0` thay ô trống. |
 | `inventory_end = 0` được công bố hợp lệ | `quick_ratio = current_ratio` | `ok` | Ghi chú doanh nghiệp không có hàng tồn kho cuối kỳ. |
-| Bất thường logic (`current_assets < 0`, `inventory_end < 0`, `cash < 0`, hoặc `inventory_end > current_assets`, `cash > current_assets`) | Không tự ý sửa số liệu gốc; trả về `N/A` cho chỉ tiêu bị ảnh hưởng và gắn cảnh báo kiểm tra chất lượng dữ liệu | `invalid_input` | Yêu cầu bổ sung/đồng bộ `invalid_input` vào `data_dictionary.md` và kiểm tra hỗ trợ trong mã Python; phân biệt rõ dữ liệu sai/bất thường với dữ liệu bị thiếu (`missing_input`). |
+| Bất thường logic (`current_assets < 0`, `inventory_end < 0`, `cash < 0`, hoặc `inventory_end > current_assets`, `cash > current_assets`) | Không tự ý sửa số liệu gốc; trả về `N/A` cho chỉ tiêu bị ảnh hưởng và gắn cảnh báo kiểm tra chất lượng dữ liệu | `invalid_input` | Phân biệt rõ dữ liệu đầu vào sai/bất thường (`invalid_input`) với dữ liệu bị thiếu (`missing_input`). |
 | Khác phạm vi BCTC (`consolidated` vs `separate`), khác ngày khóa sổ hoặc chưa quy đổi đơn vị | Không so sánh trực tiếp | `not_comparable` | Chuẩn hóa về cùng phạm vi, ngày báo cáo và đơn vị tiền tệ trước khi tính. |
 | Chỉ tiêu tính được hợp lệ nhưng thiếu dữ liệu nhóm so sánh | **Giữ nguyên `value` của chỉ tiêu**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` | Giữ `ok` cho bản thân chỉ tiêu | Ghi cảnh báo thiếu dữ liệu benchmark và `peer_count` vào cột `warning`. |
 
@@ -223,12 +223,21 @@ Giả sử `current_ratio` năm 2025 hoàn toàn giả định của 5 mã (đã
      )
      ```
      *(Ghi chú: ví dụ trên giả định đơn vị lưu trữ là VND; nếu đơn vị lưu trữ là tỷ VND, có thể điều chỉnh `abs_tol` tương ứng với độ chính xác đơn vị nhưng vẫn giữ `rel_tol=1e-10`).*
-3. **Các ca kiểm thử biên cần bổ sung vào bộ test:**
-   - **Ca 1 (`SIM_LIQ_FULL`):** `current_assets = 550`, `current_liabilities = 400`, `inventory_end = 110`, `cash = 150` → `current_ratio = 1.375`, `quick_ratio = 1.10`, `cash_ratio = 0.375`, `working_capital = 150`.
-   - **Ca 2 (Vốn lưu động âm):** `current_assets = 300`, `current_liabilities = 400` → `current_ratio = 0.75`, `working_capital = -100` (giữ nguyên dấu âm).
-   - **Ca 3 (Nợ ngắn hạn bằng 0):** `current_assets = 200`, `current_liabilities = 0` → `current_ratio`, `quick_ratio`, `cash_ratio` trả về `N/A` (`zero_denominator`); `working_capital = 200` (`ok`).
-   - **Ca 4 (Nợ ngắn hạn âm):** `current_assets = 200`, `current_liabilities = -50` → `current_ratio`, `quick_ratio`, `cash_ratio` trả về `N/A` (`invalid_denominator`); `working_capital` trả về `N/A` (`invalid_input`).
-   - **Ca 5 (Thiếu tồn kho):** Có `current_assets`, `current_liabilities`, `cash` nhưng trống `inventory_end` → `quick_ratio` trả về `N/A` (`missing_input`), 3 chỉ tiêu còn lại giữ nguyên kết quả `ok`.
+3. **Bảng dữ liệu đầu vào và kết quả kỳ vọng cho các ca kiểm thử biên:**
+
+| Biến đầu vào | Ca 1 (`SIM_LIQ_FULL`) | Ca 2 (NWC âm) | Ca 3 (Mẫu số = 0) | Ca 4 (Nợ NH âm) | Ca 5 (Thiếu tồn kho) |
+|---|---:|---:|---:|---:|---:|
+| `current_assets` | `550` | `300` | `200` | `200` | `200` |
+| `current_liabilities` | `400` | `400` | `0` | `-50` | `100` |
+| `inventory_end` | `110` | — | `50` | `50` | *(trống)* |
+| `cash` | `150` | — | `30` | `30` | `40` |
+
+| Chỉ tiêu | Ca 1 (`SIM_LIQ_FULL`) | Ca 2 (NWC âm) | Ca 3 (Mẫu số = 0) | Ca 4 (Nợ NH âm) | Ca 5 (Thiếu tồn kho) |
+|---|---|---|---|---|---|
+| `current_ratio` | `1.375` (`ok`) | `0.75` (`ok`) | `N/A` — `zero_denominator` | `N/A` — `invalid_denominator` | `2.00` (`ok`) |
+| `quick_ratio` | `1.10` (`ok`) | — | `N/A` — `zero_denominator` | `N/A` — `invalid_denominator` | `N/A` — `missing_input` |
+| `cash_ratio` | `0.375` (`ok`) | — | `N/A` — `zero_denominator` | `N/A` — `invalid_denominator` | `0.40` (`ok`) |
+| `working_capital` | `150` (`ok`) | `-100` (`ok`) | `200` (`ok`) | `N/A` — `invalid_input` | `100` (`ok`) |
 
 ---
 
