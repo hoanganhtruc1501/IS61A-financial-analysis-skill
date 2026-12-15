@@ -84,8 +84,8 @@ Dùng revenue và cogs làm đại diện (proxy) thống nhất trong bảng so
 
 | Mã chỉ tiêu | Tên Việt / English | Công thức theo biến chuẩn | Đơn vị | Ý nghĩa | Điều kiện riêng | Ví dụ giả định |
 |---|---|---|---|---|---|---|
-| `ATO` | Vòng quay tổng tài sản / Total Asset Turnover | `revenue / avg_assets` | times | Doanh thu trên mỗi đồng tài sản bình quân. | avg_assets > 0; nếu doanh thu âm cần xác minh. | 0.80 |
-| `fixed_asset_turnover` | Vòng quay TSCĐ hữu hình / Fixed Asset Turnover | `revenue / avg_net_ppe` | times | Hiệu suất sử dụng TSCĐ hữu hình thuần. | avg_net_ppe > 0; không trộn tổng tài sản dài hạn. | 1.33 |
+| `ATO` | Vòng quay tổng tài sản / Total Asset Turnover | `revenue / avg_assets` | times | Doanh thu trên mỗi đồng tài sản bình quân. | `avg_assets > 0`. Doanh thu bằng 0 được chấp nhận khi đã xác nhận hợp lệ. | 0.80 |
+| `fixed_asset_turnover` | Vòng quay TSCĐ hữu hình / Fixed Asset Turnover | `revenue / avg_net_ppe` | times | Hiệu suất sử dụng TSCĐ hữu hình thuần. | `avg_net_ppe > 0`, dùng TSCĐ hữu hình thuần. Doanh thu bằng 0 được chấp nhận khi đã xác nhận hợp lệ. | 1.33 |
 | `inventory_turnover` | Vòng quay hàng tồn kho / Inventory Turnover | `cogs / avg_inventory` | times | Số vòng luân chuyển hàng tồn kho theo giá vốn. | avg_inventory > 0, cogs > 0; nếu mô hình không có tồn kho thì N/A. | 7.20 |
 | `receivables_turnover` | Vòng quay phải thu / Receivables Turnover | `revenue / avg_receivables` | times | Tốc độ thu công nợ khách hàng. | avg_receivables > 0, tử số > 0; cùng phương pháp DSO. | 6.67 |
 | `payables_turnover` | Vòng quay phải trả / Payables Turnover | `cogs / avg_payables` | times | Tốc độ thanh toán người bán. | avg_payables > 0, tử số > 0; cùng phương pháp DPO. | 9.00 |
@@ -227,7 +227,11 @@ Dùng `tests/sample_data.xlsx` và `tests/expected_results.xlsx` (dữ liệu m�
 
 | Tình huống | Kết quả |
 |---|---|
-| Doanh thu hoặc mẫu số bắt buộc bằng 0 | N/A; zero_denominator |
+| Mẫu số bắt buộc bằng 0 và chỉ tiêu vẫn áp dụng | `N/A`, mã `zero_denominator`. Ví dụ doanh thu bằng 0 khi doanh thu là mẫu số của `ROS`. |
+| `revenue = 0` khi tính `ATO` hoặc `fixed_asset_turnover` | Nếu mẫu số hợp lệ và doanh thu bằng 0 đã được xác nhận, lưu `0` với mã `ok`. Nếu chưa xác minh được giá trị 0, trả về `N/A` với mã `invalid_input`. |
+| `revenue = 0` khi tính `receivables_turnover`, hoặc `cogs = 0` khi tính `inventory_turnover` hoặc `payables_turnover` | `N/A`, mã `invalid_input` vì công thức yêu cầu tử số dương. |
+| Doanh thu hoặc giá vốn âm ở tử số của chỉ tiêu vòng quay | `N/A`, mã `invalid_input` nếu mẫu số hợp lệ. Ghi rõ biến bất thường để kiểm tra BCTC. |
+| Số dư đầu kỳ hoặc cuối kỳ âm bất thường khi tính vòng quay | Mẫu số bình quân âm dùng `invalid_denominator`. Nếu bình quân dương nhưng có một số dư bất thường, trả về `N/A` với mã `invalid_input`. Xem thứ tự xử lý tại [efficiency_ratios.md](efficiency_ratios.md#81-bảng-xử-lý-các-trường-hợp-biên). |
 | Thiếu số đầu kỳ | N/A cho chỉ tiêu cần số bình quân; missing_input |
 | VCSH bình quân hoặc cuối kỳ (tùy công thức) âm | N/A với ROE hoặc hệ số chia VCSH; invalid_denominator; ghi chú nguyên nhân |
 | VCSH đầu/cuối kỳ đổi dấu dù bình quân dương | Cảnh báo, not_comparable đối với ROE/EM khi benchmark; nếu báo tỷ lệ số học phải gắn cảnh báo riêng |

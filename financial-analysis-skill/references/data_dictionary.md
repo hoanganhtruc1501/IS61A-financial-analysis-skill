@@ -223,7 +223,7 @@ Ghi ngày chốt, nguồn và quy ước phạm vi cho từng biến. TEU là đ
 | peer_count | Số doanh nghiệp hợp lệ thực sự dùng tính benchmark | integer | DN | K |
 | peer_set_id | Mã tập so sánh xác định; lưu danh sách mã và phạm vi lấy mẫu | string | — | K |
 | gap | Chênh lệch value - industry_median, cùng đơn vị | number | theo unit | K |
-| status | ok, missing_input, zero_denominator, invalid_denominator, not_comparable, not_applicable | string | — | K |
+| status | ok, missing_input, zero_denominator, invalid_denominator, invalid_input, not_comparable, not_applicable | string | — | K |
 | warning | Lý do không tính, lưu ý chất lượng hoặc hạn chế | string | — | K |
 | source | Tham chiếu nguồn và công thức tính | string | — | K |
 
@@ -232,6 +232,8 @@ Nếu đầu ra là tỷ lệ, lưu giá trị dạng thập phân (0.12 = 12%);
 Các trường year, metric, value, unit, industry_median, peer_count, gap, source khớp schema đầu ra hiện có của `scripts/generate_report.py`.
 
 ## 10. Chuẩn hóa và kiểm soát chất lượng
+
+**Trạng thái `invalid_input` dùng chung cho Skill.** Áp dụng khi trường đầu vào đã có dữ liệu nhưng vi phạm điều kiện của chỉ tiêu, chẳng hạn giá trị không hữu hạn, sai định dạng, tử số không thỏa điều kiện hoặc số dư thành phần bất thường dù bình quân vẫn dương. Để trống `value`, ghi tên trường và lý do trong `warning`, giữ số liệu gốc để đối chiếu. Dùng `missing_input` cho giá trị thiếu, `zero_denominator` cho mẫu số bằng 0 khi chỉ tiêu áp dụng và `invalid_denominator` cho mẫu số hữu hạn vi phạm điều kiện của chỉ tiêu. Dùng `not_applicable` khi chỉ tiêu không phù hợp với mô hình hoạt động và `not_comparable` khi không thể chuẩn hóa về cùng phạm vi, kỳ hoặc phương pháp. Điều kiện cụ thể theo từng chỉ tiêu nằm trong [financial_formulas.md](financial_formulas.md#d3-trường-hợp-biên-bắt-buộc).
 
 1. **Kỳ:** chỉ sử dụng kỳ tài chính năm trong Financials; không trộn quý/tháng với năm. Thu thập số dư cuối 2020 hoặc đầu 2021 để tính số bình quân năm 2021. Nếu cần tăng trưởng năm 2021, thu thập số tương ứng cả năm 2020; nếu không, ghi N/A.
 2. **Đơn vị:** nhập số theo đơn vị nguồn và hệ số unit; số tiền chuẩn = giá trị × unit, chỉ nhân một lần. Trước khi ghép hoặc tính, quy đổi về cùng currency/đơn vị tiền; không đổi tỷ giá tùy tiện. Nếu cần so sánh số tiền giữa các đồng tiền, ghi rõ nguồn tỷ giá, ngày, phương pháp. Giá trên cổ phiếu và số cổ phiếu không nhân hệ số BCTC.
