@@ -2,7 +2,7 @@
 
 **Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
 **Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
-**Phiên bản:** 1.1  
+**Phiên bản:** 1.2  
 **Vai trò trong Skill:** [financial_formulas.md](financial_formulas.md) (Mục B.6, A.2, D.4) quy định công thức chuẩn; tài liệu này hướng dẫn Skill sử dụng 5 chỉ tiêu dòng tiền và 3 luồng tiền gốc (`CFO`, `CFI`, `CFF`) để đánh giá năng lực tạo tiền, chất lượng lợi nhuận, khả năng tự tài trợ đầu tư và hỗ trợ trả nợ của doanh nghiệp vận tải.
 
 > **Lưu ý về dữ liệu:** Toàn bộ con số trong tài liệu này là số liệu giả định/mô phỏng (`SIM_CF_FULL`, `SIM_A`, mẫu giả định `TMS`) dùng để thiết kế kiểm thử công thức và minh họa quy trình; **không phải** số liệu BCTC thực tế của `GMD`, `VSC`, `TMS`, `PVT` hay `HAH` và tuyệt đối không được gộp vào tập dữ liệu ngành thật.
@@ -68,11 +68,12 @@ Ngoài 5 chỉ tiêu tính toán trên, Skill đọc trực tiếp các biến g
 ### 3.2. Quy tắc chuẩn hóa bắt buộc
 
 - **Phạm vi và kỳ báo cáo:** Ưu tiên sử dụng BCLCTT năm, KQKD, BCĐKT và thuyết minh `CAPEX` / dư nợ chịu lãi cuối kỳ từ **BCTC hợp nhất năm đã kiểm toán** cùng phạm vi (`statement_scope = consolidated`, `audited = true`). Nếu doanh nghiệp chỉ có BCTC riêng lẻ, ghi rõ phạm vi, lý do và tình trạng kiểm toán; tuyệt đối không ghép số liệu hợp nhất với riêng lẻ trong cùng một công thức hay gộp chung tập benchmark không tương đồng. Chỉ so sánh các **kỳ kế toán đủ 12 tháng**; kỳ bất thường phải tách khỏi so sánh và gắn cảnh báo. Nếu sử dụng số liệu trình bày lại/điều chỉnh hồi tố, đánh dấu `restated = true` và lưu vết phiên bản báo cáo trong `Sources`.
-- **Quy ước `capex` và cấm thay thế bằng `CFI`:** Tuyệt đối **không lấy trị tuyệt đối của `investing_cash_flow` (`|CFI|`) thay cho `capex`**, vì `CFI` còn bao gồm tiền thu thanh lý TSCĐ, chi/thu gửi tiết kiệm có kỳ hạn, chi đầu tư góp vốn vào đơn vị khác và tiền thu lãi/cổ tức. Nếu thiếu dữ liệu `capex` trong nguồn, bắt buộc để trống (`N/A`, `missing_input`), **không tự coi `capex = 0`**.
-- **Quy ước đơn vị (`currency`, `unit`) và đơn vị lưu trữ cố định của `FCF`:** Chuyển đổi toàn bộ khoản mục tiền tệ về **VND** bằng phép nhân `giá trị gốc × unit` **đúng một lần** trước khi tính toán; tuyệt đối không nhân hệ số `unit` lần thứ hai. Thống nhất với [solvency_ratios.md](solvency_ratios.md):
-  - Python và Excel sử dụng **VND** làm đơn vị lưu cố định cho `FCF` (mã `unit = money`) và các thống kê benchmark của `FCF`.
-  - Khi trình bày báo cáo theo **triệu VND**, chia giá trị lưu cho `1.000.000`.
-  - Áp dụng cùng hệ số quy đổi cho `industry_median`, `industry_q1`, `industry_q3` và `gap`.
+- **Quy ước `capex` và cấm thay thế bằng `CFI`:** Tuyệt đối **không lấy trị tuyệt đối của `investing_cash_flow` thay cho `capex`**, vì `CFI` còn bao gồm tiền thu thanh lý TSCĐ, chi/thu gửi tiết kiệm có kỳ hạn, chi đầu tư góp vốn vào đơn vị khác và tiền thu lãi/cổ tức. Nếu thiếu dữ liệu `capex` trong nguồn, bắt buộc để trống (`N/A`, `missing_input`), **không tự coi `capex = 0`**.
+- **Chuẩn hóa đơn vị (`currency`, `unit`) và quy đổi tiền tệ:** Công thức chuẩn hóa hệ số đơn vị là `normalized_amount = amount * unit`. Phép nhân này **chỉ đưa số liệu về đơn vị cơ sở của đồng tiền gốc**, chưa tự động chuyển đổi ngoại tệ (như `USD`) sang `VND`. Do đó áp dụng chặt chẽ các quy tắc đồng bộ với [data_dictionary.md](data_dictionary.md) (đặc biệt khi bộ kiểm thử `SIM_A` có dữ liệu bằng `USD`):
+  - Nếu `currency = VND`: nhân với hệ số `unit` **đúng một lần**; tuyệt đối không nhân lần thứ hai.
+  - Nếu `currency` khác `VND`: cần thêm **tỷ giá có nguồn xác minh** (ghi rõ nguồn tỷ giá, ngày áp dụng và phương pháp quy đổi trong `Sources`) để chuyển đổi số tiền tuyệt đối (như `FCF`) sang `VND`.
+  - **Không tự tạo tỷ giá khi thiếu dữ liệu:** nếu thiếu tỷ giá xác minh hợp lệ thì giữ nguyên đơn vị cơ sở của đồng tiền gốc cho các phép tính nội bộ (các chỉ tiêu tỷ số `ratio`/`times` cùng đồng tiền vẫn tính hợp lệ), đồng thời không gộp số tiền tuyệt đối khác đồng tiền vào cùng tập benchmark `VND`.
+  - Thống nhất với [solvency_ratios.md](solvency_ratios.md): đối với dữ liệu báo cáo bằng `VND` (hoặc sau khi quy đổi hợp lệ sang `VND`), Python và Excel sử dụng **VND** làm đơn vị lưu cố định cho `FCF` (mã `unit = money`) và các thống kê benchmark của `FCF`. Khi trình bày báo cáo theo **triệu VND**, chia giá trị lưu cho `1.000.000` và áp dụng cùng hệ số quy đổi cho `industry_median`, `industry_q1`, `industry_q3` và `gap`.
   - Không làm tròn giá trị trung gian trước khi tính toán hay so sánh; `ratio` lưu số thập phân (`0.15` → hiển thị `15,00%`), `times` lưu số lần.
 - **Đồng bộ với [input_template.xlsx](../assets/input_template.xlsx):** File `input_template.xlsx` đã được đồng bộ với `data_dictionary.md` và `financial_formulas.md` (từ commit `2e2ca8e`), bao gồm **74 trường dữ liệu** trong sheet `Financials` (thuộc bộ mẫu **9 sheet Excel** và **63 công thức tham chiếu**). Tất cả các biến đầu vào phục vụ 5 chỉ tiêu dòng tiền và đối chiếu 3 luồng tiền đều đã được thiết lập sẵn. Nếu phát hiện thiếu trường cần mở rộng (hoặc cần cập nhật đồng bộ mô tả schema ở cuối `data_dictionary.md`), báo trưởng nhóm xử lý đồng bộ, không tự sửa ngoài phạm vi file phụ trách.
 
@@ -105,10 +106,10 @@ $$
 \mathrm{FCF} = \mathrm{CFO} - \mathrm{CAPEX}
 $$
 
-- **Đơn vị:** `money` (lưu cố định theo **VND**; trình bày báo cáo theo **triệu VND** bằng cách chia cho `1.000.000`).
+- **Đơn vị:** `money` (lưu cố định theo **VND** đối với doanh nghiệp báo cáo bằng `VND` hoặc sau khi quy đổi bằng tỷ giá xác minh; trình bày báo cáo theo **triệu VND** bằng cách chia cho `1.000.000`).
 - **Ý nghĩa kinh tế:** Phản ánh phần tiền còn lại từ hoạt động kinh doanh sau khi chi đầu tư mua sắm, xây dựng TSCĐ — nguồn tiền sẵn có để trả nợ gốc, tích lũy dự trữ thanh khoản hoặc chi trả cổ tức mà không cần huy động thêm vốn ngoài.
 - **Phân biệt định nghĩa:** `FCF` trong Skill là **dòng tiền tự do đơn giản** (`operating_cash_flow - capex`), **khác** với `FCFF` (*Free Cash Flow to the Firm*) và `FCFE` (*Free Cash Flow to Equity*) trong các mô hình định giá chiết khấu dòng tiền (vốn đòi hỏi điều chỉnh lá chắn thuế lãi vay hoặc dòng vay/trả nợ ròng).
-- **Điều kiện & ngoại lệ:** Yêu cầu có đủ cả `operating_cash_flow` và `capex` (`capex >= 0`). `FCF` có thể âm và giữ nguyên dấu âm (`status = ok`). Nếu thiếu `capex` (ô trống hoặc `NaN`) → `N/A` (`missing_input`); nếu `capex < 0` → `N/A` (`invalid_input`, kiểm tra lại quy ước dấu); nếu `capex = 0` đã xác nhận hợp lệ theo BCTC → `FCF = operating_cash_flow` (`ok`).
+- **Điều kiện & ngoại lệ:** Yêu cầu có đủ cả `operating_cash_flow` và `capex` (`capex >= 0`) cùng đồng tiền và phạm vi. `FCF` có thể âm và giữ nguyên dấu âm (`status = ok`). Nếu thiếu `capex` (ô trống hoặc `NaN`) → `N/A` (`missing_input`); nếu `capex < 0` → `N/A` (`invalid_input`, kiểm tra lại quy ước dấu); nếu `capex = 0` đã xác nhận hợp lệ theo BCTC → `FCF = operating_cash_flow` (`ok`).
 
 ### 4.5. `capex_to_revenue` — Cường độ chi đầu tư
 - **Công thức:** `capex_to_revenue = capex / revenue`
@@ -122,7 +123,7 @@ $$
 
 ### 5.1. Bộ số liệu giả định (`SIM_CF_FULL`, năm 2025)
 
-Sử dụng bộ số liệu giả định thống nhất với [financial_formulas.md](financial_formulas.md) Mục A.2 (đơn vị minh họa: **tỷ VND**; khi lưu vào hệ thống quy đổi sang **VND**):
+Sử dụng bộ số liệu giả định thống nhất với [financial_formulas.md](financial_formulas.md) Mục A.2 (`currency = VND`, đơn vị minh họa: **tỷ VND**; khi lưu vào hệ thống nhân hệ số `unit` để quy về **VND**):
 - Dòng tiền: `operating_cash_flow = 180`; `investing_cash_flow = -250`; `financing_cash_flow = 100`; `capex = 240`; `cash_begin = 120`; `cash_end = 150`; `fx_effect_on_cash = 0`.
 - KQKD & BCĐKT cùng phạm vi: `revenue = 1.200`; `net_income = 120`; `total_debt = 500`.
 
@@ -170,7 +171,7 @@ Không bao giờ đọc đơn lẻ từng dòng tiền mà luôn kết hợp đ�
 
 | Cấu hình (`CFO` / `CFI` / `CFF`) | Trạng thái điển hình theo dấu | Trọng tâm chẩn đoán bắt buộc (độ lớn & đặc thù ngành vận tải) |
 |---|---|---|
-| `+` / `-` / `-` | Hoạt động cốt lõi tạo tiền dương, đồng thời có dòng tiền chi đầu tư và trả nợ/cổ tức | **Không mặc định là cấu hình lành mạnh nhất:** phải kiểm tra xem độ lớn `CFO` có đủ trang trải đồng thời `|CFI|` và `|CFF|` hay không, kết hợp xem xét số dư tiền dự trữ, nhu cầu `CAPEX` duy trì đội tàu/cảng và lịch đáo hạn nợ. |
+| `+` / `-` / `-` | Hoạt động cốt lõi tạo tiền dương, đồng thời có dòng tiền chi đầu tư và trả nợ/cổ tức | Không mặc định đây là cấu hình lành mạnh nhất. Phải kiểm tra xem dòng tiền kinh doanh có đủ trang trải nhu cầu đầu tư, nghĩa vụ trả nợ và chi trả cổ tức hay không; đồng thời đánh giá số dư tiền mặt cuối kỳ. |
 | `+` / `-` / `+` | Mở rộng quy mô bằng kết hợp nội lực và vốn ngoài | Rất phổ biến khi doanh nghiệp cảng biển – vận tải đóng tàu mới hoặc M&A cảng; trọng tâm là hiệu quả dự án, sức chịu nợ và lịch trả nợ. |
 | `+` / `+` / `-` | Tái cơ cấu / thu hẹp bảng cân đối để trả nợ | Xác minh nguồn tiền `CFI > 0` (thanh lý tàu cũ hay bán tài sản cốt lõi) và tác động đến công suất tương lai. |
 | `+` / `+` / `+` | Tích lũy tiền mặt lớn | Kiểm tra mục đích dự trữ (chuẩn bị dự án cảng/tàu lớn hay vốn nhàn rỗi chưa sử dụng hiệu quả). |
@@ -196,9 +197,9 @@ Không bao giờ đọc đơn lẻ từng dòng tiền mà luôn kết hợp đ�
 
 ### 7.1. Nguyên tắc so sánh, chính sách mẫu và quy ước tính tứ phân vị
 
-- **Điều kiện tương đồng & chống đếm trùng:** Chỉ so sánh các quan sát hữu hạn có `status = ok` theo **cùng năm**, **cùng mã chỉ tiêu**, **cùng kỳ đủ 12 tháng**, **cùng phạm vi BCTC** và **cùng định nghĩa** `CFO`, `CAPEX`, `total_debt`. Mỗi khóa `company_id + year + metric` chỉ được xuất hiện **đúng một lần** trong tập so sánh (không đếm một doanh nghiệp hai lần).
+- **Điều kiện tương đồng & chống đếm trùng:** Chỉ so sánh các quan sát hữu hạn có `status = ok` theo **cùng năm**, **cùng mã chỉ tiêu**, **cùng kỳ đủ 12 tháng**, **cùng phạm vi BCTC**, **cùng đồng tiền đã chuẩn hóa** và **cùng định nghĩa** `CFO`, `CAPEX`, `total_debt`. Mỗi khóa `company_id + year + metric` chỉ được xuất hiện **đúng một lần** trong tập so sánh (không đếm một doanh nghiệp hai lần).
 - **Giữ giá trị âm và bằng `0` hợp lệ:** Khi tính trung vị và tứ phân vị, **giữ nguyên** các giá trị âm hoặc bằng `0` hợp lệ về mặt kinh tế (như `FCF < 0`, `ocf_margin < 0`, `ocf_to_debt < 0`, `ocf_to_net_income < 0` khi `LNST > 0`, hoặc `capex_to_revenue = 0` đã xác nhận). Không tự ý winsorize và không loại quan sát chỉ vì kết quả bất lợi; chỉ loại `N/A`, giá trị không hữu hạn, dữ liệu mô phỏng và các bản ghi không tương đồng.
-- **So sánh `FCF` tuyệt đối:** Vì `FCF` có đơn vị là tiền tệ (`money`), không xếp hạng doanh nghiệp chỉ dựa vào độ lớn tuyệt đối của `FCF` khi quy mô doanh thu và tài sản chênh lệch lớn; luôn lưu chuẩn theo **VND** (và chia cùng hệ số `1.000.000` cho cả `FCF`, `industry_median`, `industry_q1`, `industry_q3`, `gap` khi trình bày theo triệu VND), đồng thời đọc kèm `ocf_margin` và `capex_to_revenue`.
+- **So sánh `FCF` tuyệt đối:** Vì `FCF` có đơn vị là tiền tệ (`money`), không xếp hạng doanh nghiệp chỉ dựa vào độ lớn tuyệt đối của `FCF` khi quy mô doanh thu và tài sản chênh lệch lớn; luôn lưu chuẩn theo **VND** (áp dụng tỷ giá có nguồn xác minh nếu có dữ liệu ngoại tệ, không tự tạo tỷ giá; chia cùng hệ số `1.000.000` cho cả `FCF`, `industry_median`, `industry_q1`, `industry_q3`, `gap` khi trình bày theo triệu VND), đồng thời đọc kèm `ocf_margin` và `capex_to_revenue`.
 - **Phân biệt tập so sánh và xác minh mã ngành:** Trung vị tính trên 5 doanh nghiệp nhóm chọn (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`) phải gọi là **trung vị mẫu so sánh**, không mặc định là trung vị toàn ngành. Mã `industry_icb_l3` phải được xác minh nguồn và phiên bản phân ngành (`502060` hoặc `2770`), không tự điền và không trộn phiên bản. Luôn ghi rõ `peer_set_id`, danh sách mã, `peer_count` và có/không bao gồm doanh nghiệp mục tiêu trong tập tính.
 - **Quy ước tính tứ phân vị (nhất quán Excel & Python, tính trên giá trị chưa làm tròn):**
 
@@ -242,7 +243,7 @@ Hệ thống sử dụng thống nhất đúng **7 mã `status` chuẩn**: `ok`,
 
 **Thứ tự ưu tiên kiểm tra khi đồng thời phát sinh nhiều lỗi trên cùng một chỉ tiêu:**
 1. **Ô trống hoặc `NaN` (thiếu biến đầu vào bắt buộc)** → `missing_input`
-2. **Các biến trong cùng một công thức lấy từ hai phạm vi BCTC khác nhau, khác kỳ đủ 12 tháng hoặc chưa chuẩn hóa đơn vị** → `not_comparable`
+2. **Các biến trong cùng một công thức lấy từ hai phạm vi BCTC khác nhau, khác kỳ đủ 12 tháng hoặc khác đồng tiền chưa có tỷ giá xác minh** → `not_comparable`
 3. **Giá trị vô hạn (`inf`, `-inf`), sai kiểu số hoặc dữ liệu có sẵn nhưng vi phạm quy ước dấu nguồn (như `capex < 0`)** → `invalid_input`
 4. **Điều kiện mẫu số (`= 0` hoặc `< 0`)** → `zero_denominator` / `invalid_denominator`
 5. **Điều kiện tử số, đối chiếu chéo và khả năng so sánh benchmark** → tính kết quả (`ok`) và ghi chú chi tiết vào `warning` (và tách khỏi tập benchmark không tương đồng nếu có).
@@ -254,8 +255,8 @@ Hệ thống sử dụng thống nhất đúng **7 mã `status` chuẩn**: `ok`,
 | Tình huống ngoại lệ | Quy tắc xử lý đầu ra | Mã `status` chuẩn | Ghi chú / Cảnh báo (`warning`) |
 |---|---|---|---|
 | Ô trống hoặc `NaN` ở biến đầu vào bắt buộc (ví dụ thiếu `capex`, `operating_cash_flow`, `revenue`...) | Để trống `value` cho các chỉ tiêu phụ thuộc; **không ảnh hưởng** chỉ tiêu độc lập | `missing_input` | Không thay ô thiếu bằng `0`. Thiếu `capex` chỉ làm `FCF` và `capex_to_revenue` trả `N/A`. |
-| Các biến trong **cùng công thức** khác phạm vi BCTC (`consolidated` vs `separate`), khác kỳ đủ 12 tháng hoặc chưa quy đổi đơn vị | Để trống `value` cho chỉ tiêu bị trộn phạm vi; chỉ tiêu độc lập đủ dữ liệu cùng phạm vi vẫn tính | `not_comparable` | Không ghép số liệu hợp nhất với riêng lẻ trong cùng phép tính. |
-| Chỉ tiêu **đã tính hợp lệ** nhưng khác phạm vi BCTC với mẫu so sánh | **Giữ nguyên `value`**, tách khỏi tập benchmark không tương đồng; để trống cột benchmark và ghi `peer_count = 0` vào cột `peer_count` nếu không có peer cùng phạm vi | `ok` | Ghi rõ trong `warning` lý do tách khỏi tập benchmark không tương đồng. |
+| Các biến trong **cùng công thức** khác phạm vi BCTC (`consolidated` vs `separate`), khác kỳ đủ 12 tháng hoặc khác đồng tiền thiếu tỷ giá xác minh | Để trống `value` cho chỉ tiêu bị trộn phạm vi/đồng tiền; chỉ tiêu độc lập đủ dữ liệu cùng phạm vi vẫn tính | `not_comparable` | Không ghép số liệu hợp nhất với riêng lẻ hoặc trộn đồng tiền chưa quy đổi hợp lệ trong cùng phép tính. |
+| Chỉ tiêu **đã tính hợp lệ** nhưng khác phạm vi BCTC hoặc khác đồng tiền (đối với `FCF` khi thiếu tỷ giá xác minh) với mẫu so sánh | **Giữ nguyên `value`**, tách khỏi tập benchmark không tương đồng; để trống cột benchmark và ghi `peer_count = 0` vào cột `peer_count` nếu không có peer tương đồng | `ok` | Ghi rõ trong `warning` lý do tách khỏi tập benchmark không tương đồng. |
 | Giá trị vô hạn (`inf`, `-inf`), sai kiểu số hoặc dữ liệu có sẵn nhưng không hợp lệ (như `capex < 0`) | Để trống `value` cho chỉ tiêu phụ thuộc | `invalid_input` | Với `capex < 0`, ghi rõ vi phạm quy ước `capex >= 0` và yêu cầu rà soát lại dấu dòng chi đầu tư trên BCLCTT gốc. |
 | `revenue`, `net_income` hoặc `total_debt` làm mẫu số bằng `0` | Để trống `value` (`N/A`) | `zero_denominator` | Ghi rõ tên biến mẫu số bằng `0`; với `total_debt = 0`, ghi chú DN không có dư nợ vay chịu lãi cuối kỳ. |
 | `revenue`, `net_income` hoặc `total_debt` làm mẫu số âm (`< 0`) | Để trống `value` (`N/A`) | `invalid_denominator` | Với `net_income < 0`, không tính `ocf_to_net_income` để tránh đảo dấu sai bản chất; so sánh số tuyệt đối `CFO` và `LNST` riêng. |
@@ -280,7 +281,7 @@ Hệ thống sử dụng thống nhất đúng **7 mã `status` chuẩn**: `ok`,
 | `TC_CF_09b` | **Chỉ tiêu hợp lệ nhưng khác phạm vi với mẫu so sánh:** toàn bộ biến của doanh nghiệp đều lấy từ BCTC riêng lẻ hợp lệ, trong khi tập peer dùng BCTC hợp nhất | Giữ nguyên `value` và `status = ok` cho cả 5 chỉ tiêu; tách khỏi tập benchmark không tương đồng, ghi `peer_count = 0` vào cột `peer_count`, để trống cột benchmark và ghi lý do vào `warning`. |
 | `TC_CF_10` | **Không có peer hợp lệ:** `SIM_CF_FULL` đủ dữ liệu nhưng tập so sánh không có quan sát hợp lệ | Giữ nguyên `value` và `status = ok` cho cả 5 chỉ tiêu; ghi **`peer_count = 0` vào cột `peer_count`**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và ghi cảnh báo thiếu benchmark ở `warning`. |
 
-*Đối chiếu bổ sung với `SIM_A` hiện có trong `tests/sample_data.xlsx` (`2025`: `revenue = 24.000.000 USD`, `net_income = 2.400.000 USD`, `operating_cash_flow = 200.000 USD`, thiếu `total_debt` và `capex`): `ocf_margin = 0.008333` (`0,83%`, `ok`), `ocf_to_net_income = 0.083333` (`0,08 lần`, `ok`), trong khi `ocf_to_debt`, `FCF`, `capex_to_revenue` trả về `N/A` (`missing_input`).*
+*Đối chiếu bổ sung với `SIM_A` hiện có trong `tests/sample_data.xlsx` (`currency = USD`, `unit = 1`, `2025`: `revenue = 24.000.000 USD`, `net_income = 2.400.000 USD`, `operating_cash_flow = 200.000 USD`, thiếu `total_debt` và `capex`): `ocf_margin = 0.008333` (`0,83%`, `ok`), `ocf_to_net_income = 0.083333` (`0,08 lần`, `ok`), trong khi `ocf_to_debt`, `FCF`, `capex_to_revenue` trả về `N/A` (`missing_input`). Nếu sau này mở rộng `SIM_A` có `capex` bằng `USD`, không tự động coi `USD` là `VND` và không tự tạo tỷ giá khi chưa có nguồn xác minh.*
 
 > **Lưu ý triển khai kiểm thử:** Khi phát triển mã Python, bổ sung bộ `SIM_CF_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_ratios.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
 
@@ -312,7 +313,7 @@ Kết quả tính toán 5 chỉ tiêu dòng tiền được ghi vào bảng `Rat
 | Mã `unit` | `money` |
 | Giá trị trình bày báo cáo | `-60.000 triệu VND` |
 
-Python và Excel sử dụng **VND** làm đơn vị lưu cố định cho `FCF` và các thống kê benchmark của `FCF`. Khi trình bày báo cáo theo **triệu VND**, chia giá trị lưu cho `1.000.000`. Áp dụng cùng hệ số quy đổi cho `industry_median`, `industry_q1`, `industry_q3` và `gap`. Trong dữ liệu máy đọc, lưu giá trị số chưa làm tròn, không lưu chuỗi kèm dấu phân cách hay chữ `"lần"`, `"%"`, `"VND"`. Luôn ghi đầy đủ nguồn BCLCTT và mục thuyết minh `CAPEX`/nợ vay vào cột `source`.
+Python và Excel sử dụng **VND** làm đơn vị lưu cố định cho `FCF` và các thống kê benchmark của `FCF` (với dữ liệu ngoại tệ chỉ quy đổi sang `VND` khi có tỷ giá từ nguồn xác minh, không tự tạo tỷ giá). Khi trình bày báo cáo theo **triệu VND**, chia giá trị lưu cho `1.000.000`. Áp dụng cùng hệ số quy đổi cho `industry_median`, `industry_q1`, `industry_q3` và `gap`. Trong dữ liệu máy đọc, lưu giá trị số chưa làm tròn, không lưu chuỗi kèm dấu phân cách hay chữ `"lần"`, `"%"`, `"VND"`. Luôn ghi đầy đủ nguồn BCLCTT và mục thuyết minh `CAPEX`/nợ vay vào cột `source`.
 - **Trạng thái độc lập với benchmark và quy ước `peer_count = 0`:** Khi bản thân chỉ tiêu tính được hợp lệ nhưng không có doanh nghiệp so sánh hợp lệ, giữ nguyên `value` và `status = ok`, ghi trực tiếp **`peer_count = 0` vào chính cột `peer_count`** của `Ratio_Results`, để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và ghi giải thích nguyên nhân vào cột `warning` (không chỉ ghi `peer_count = 0` trong `warning`).
 - **Không nhân bản khóa với 3 dòng tiền gốc:** Các đại lượng nguồn `operating_cash_flow` (`CFO`), `investing_cash_flow` (`CFI`), `financing_cash_flow` (`CFF`), `net_cash_flow`, `cash_begin`, `cash_end` và `fx_effect_on_cash` được đọc trực tiếp từ bảng dữ liệu gốc `Financials` (hoặc bảng phụ chuyên biệt phục vụ biểu đồ 3 luồng tiền), **không chèn thêm thành mã mới** vào `Ratio_Results` để bảo toàn khóa duy nhất `company_id + year + metric`.
 
