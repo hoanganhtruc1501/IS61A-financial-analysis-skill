@@ -2,7 +2,7 @@
 
 **Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
 **Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
-**Phiên bản:** 1.1  
+**Phiên bản:** 1.2  
 **Vai trò trong Skill:** [financial_formulas.md](financial_formulas.md) (Mục B.7, A.2, D.4) quy định công thức chuẩn; tài liệu này hướng dẫn Skill sử dụng 9 chỉ tiêu vốn lưu động và chu kỳ chuyển đổi tiền mặt (`CCC`) để đánh giá thời gian thu hồi công nợ, lưu kho vật tư/nhiên liệu, thanh toán nhà cung cấp và tác động lên dòng tiền kinh doanh (`CFO`) cùng thanh khoản của doanh nghiệp vận tải.
 
 > **Lưu ý về phạm vi mã chỉ tiêu & dữ liệu:**
@@ -71,7 +71,7 @@ Toàn bộ tên biến tuân thủ [data_dictionary.md](data_dictionary.md) (ch�
   - `avg_payables = (payables_begin + payables_end) / 2`
 - **Không thay số đầu kỳ thiếu bằng số cuối kỳ hoặc `0`:** Năm 2021 bắt buộc thu thập số dư cuối năm 2020 (hoặc đầu kỳ 2021 tương đương) để tính số dư bình quân; nếu thiếu số đầu kỳ hoặc cuối kỳ (ô trống hoặc `NaN`) thì chỉ tiêu phụ thuộc trả về `N/A` (`missing_input`).
 - **Quy ước số ngày (`days = 365`) và kỳ báo cáo đủ 12 tháng:** Áp dụng cố định `days = 365` cho kỳ tài chính đủ năm (nhất quán tài liệu TCDN W7+8+9). Kỳ bất thường (không đủ 12 tháng) phải đánh dấu `not_comparable`, không đem so sánh trực tiếp với kỳ đủ năm và không cộng dồn chỉ tiêu ngày giữa các tháng/quý.
-- **Phạm vi BCTC và tiền tệ:** Ưu tiên BCTC hợp nhất năm đã kiểm toán (`consolidated`, `audited = true`); nếu dùng BCTC riêng lẻ phải ghi rõ phạm vi, lý do và tình trạng kiểm toán. Quy đổi tiền tệ về cùng đơn vị chuẩn (`giá trị gốc × unit`) đúng một lần; ghi nhận `restated = true` nếu dùng số liệu điều chỉnh hồi tố. Không làm tròn số dư bình quân hay `DSO`/`DIO`/`DPO` trước khi tính `CCC` hoặc trung vị.
+- **Phạm vi BCTC và chuẩn hóa tiền tệ:** Ưu tiên BCTC hợp nhất năm đã kiểm toán (`consolidated`, `audited = true`); nếu dùng BCTC riêng lẻ phải ghi rõ phạm vi, lý do và tình trạng kiểm toán. Chuẩn hóa hệ số đơn vị theo công thức `normalized_amount = amount * unit` đúng một lần để đưa toàn bộ biến về đơn vị cơ sở của cùng đồng tiền gốc trước khi tính toán (không tự tạo tỷ giá nếu khác đồng tiền; nếu các biến trong cùng công thức khác đồng tiền mà không có tỷ giá xác minh thì trả `not_comparable`). Ghi nhận `restated = true` nếu dùng số liệu điều chỉnh hồi tố. Không làm tròn số dư bình quân hay `DSO`/`DIO`/`DPO` trước khi tính `CCC` hoặc trung vị.
 - **Đồng bộ với [input_template.xlsx](../assets/input_template.xlsx):** File `input_template.xlsx` đã được đồng bộ với `data_dictionary.md` và `financial_formulas.md` (từ commit `2e2ca8e`), bao gồm **74 trường dữ liệu** trong sheet `Financials` (thuộc bộ mẫu **9 sheet Excel** và **63 công thức tham chiếu**), đã thiết lập đầy đủ các biến đầu vào cho cả 9 chỉ tiêu nhóm vốn lưu động. Nếu thiếu dữ liệu trong thực tế công bố (đặc biệt `credit_sales`, `purchases`), chỉ tiêu phụ thuộc trả về `N/A` (`missing_input`). *(Lưu ý: cần rà soát đồng bộ lại mô tả mẫu cũ 13 trường ở cuối `data_dictionary.md` theo đúng workbook thực tế của nhóm.)*
 
 ---
@@ -200,7 +200,7 @@ Hệ thống sử dụng thống nhất đúng **7 mã `status` chuẩn**: `ok`,
 | Trường hợp | Mã `status` chuẩn |
 |---|---|
 | Ô trống hoặc `NaN` đại diện dữ liệu thiếu sau khi đọc Excel | `missing_input` |
-| Giá trị vô hạn (`inf`, `-inf`), sai kiểu số hoặc dữ liệu có sẵn nhưng không hợp lệ (ví dụ số dư đầu/cuối kỳ âm bất thường, tử số `<= 0` ở vòng quay `CREDIT`) | `invalid_input` |
+| Giá trị vô hạn (`inf`, `-inf`), sai kiểu số hoặc dữ liệu có sẵn nhưng không hợp lệ | `invalid_input` |
 
 #### b) Quy định thống nhất cho `DIO`, `CCC` và `CCC_CREDIT` khi không phát sinh hàng tồn kho
 
@@ -213,9 +213,16 @@ Hệ thống sử dụng thống nhất đúng **7 mã `status` chuẩn**: `ok`,
 
 > **Cảnh báo nghiệp vụ:** Không được mặc định doanh nghiệp không cung cấp dịch vụ lưu kho là doanh nghiệp không có hàng tồn kho, vì doanh nghiệp vận tải, cảng biển và logistics vẫn có thể tồn tại **nhiên liệu, vật tư hoặc phụ tùng** trên Bảng cân đối kế toán. Chỉ gán `not_applicable` sau khi xác minh từ BCTC và thuyết minh rằng doanh nghiệp không phát sinh hàng tồn kho theo mô hình hoạt động.
 
-#### c) Quy định kiểm tra số dư thành phần âm bất thường (đồng bộ [efficiency_ratios.md](efficiency_ratios.md))
+#### c) Quy định không chồng chéo về số dư bình quân âm và số dư thành phần âm bất thường (đồng bộ [efficiency_ratios.md](efficiency_ratios.md))
 
-Nếu **số dư đầu kỳ hoặc cuối kỳ âm bất thường** (`*_begin < 0` hoặc `*_end < 0`), **mặc dù số dư bình quân vẫn dương** (ví dụ `receivables_begin = -50`, `receivables_end = 150` → `avg_receivables = (-50 + 150) / 2 = 50`), chỉ tiêu phụ thuộc trả về `N/A` với `status = invalid_input` và yêu cầu xác minh dữ liệu nguồn.
+Để tránh chồng chéo giữa kiểm tra số dư đầu/cuối kỳ âm với kiểm tra mẫu số bình quân âm khi lập trình Python (ví dụ `payables_begin = -90`, `payables_end = -70` → `avg_payables = -80`), quy định rõ trạng thái theo đúng vị trí của số dư bình quân trong công thức:
+
+| Trường hợp | Mã `status` chuẩn |
+|---|---|
+| Số dư bình quân âm nằm ở **tử số** của chỉ tiêu ngày (`DSO`, `DIO`, `DPO`, `DSO_CREDIT`, `DPO_CREDIT`) | `invalid_input` |
+| Số dư bình quân âm nằm ở **mẫu số** của chỉ tiêu vòng quay (`receivables_turnover_credit`, `payables_turnover_credit`) | `invalid_denominator` |
+| Số dư bình quân dương (hoặc bằng `0`) nhưng **đầu kỳ hoặc cuối kỳ âm bất thường** (ví dụ `(-50 + 150) / 2 = 50` hoặc `(-50 + 50) / 2 = 0`) | `invalid_input` |
+| Số dư bình quân bằng `0` ở **mẫu số** của chỉ tiêu vòng quay, **số dư thành phần hợp lệ** (`*_begin = 0` và `*_end = 0`) | `zero_denominator` |
 
 #### d) Quy định riêng phân biệt tử số và mẫu số cho nhóm `CREDIT`
 
@@ -224,27 +231,35 @@ Nếu **số dư đầu kỳ hoặc cuối kỳ âm bất thường** (`*_begin 
 | Trường hợp | Mã `status` đúng |
 |---|---|
 | `credit_sales = 0` khi tính `DSO_CREDIT` | `zero_denominator` |
-| `credit_sales = 0` khi tính `receivables_turnover_credit`, mẫu số hợp lệ (`avg_receivables > 0`) | `invalid_input` |
+| `credit_sales = 0` khi tính `receivables_turnover_credit`, mẫu số hợp lệ (`avg_receivables > 0`, thành phần `>= 0`) | `invalid_input` |
 | `credit_sales < 0` khi tính `DSO_CREDIT` | `invalid_denominator` |
-| `credit_sales < 0` khi tính `receivables_turnover_credit`, mẫu số hợp lệ (`avg_receivables > 0`) | `invalid_input` |
+| `credit_sales < 0` khi tính `receivables_turnover_credit`, mẫu số hợp lệ (`avg_receivables > 0`, thành phần `>= 0`) | `invalid_input` |
 | `purchases = 0` khi tính `DPO_CREDIT` | `zero_denominator` |
-| `purchases = 0` khi tính `payables_turnover_credit`, mẫu số hợp lệ (`avg_payables > 0`) | `invalid_input` |
+| `purchases = 0` khi tính `payables_turnover_credit`, mẫu số hợp lệ (`avg_payables > 0`, thành phần `>= 0`) | `invalid_input` |
 | `purchases < 0` khi tính `DPO_CREDIT` | `invalid_denominator` |
-| `purchases < 0` khi tính `payables_turnover_credit`, mẫu số hợp lệ (`avg_payables > 0`) | `invalid_input` |
-| `avg_receivables = 0` khi tính `receivables_turnover_credit` | `zero_denominator` |
-| `avg_receivables < 0` khi tính `receivables_turnover_credit` | `invalid_denominator` |
-| `avg_payables = 0` khi tính `payables_turnover_credit` | `zero_denominator` |
-| `avg_payables < 0` khi tính `payables_turnover_credit` | `invalid_denominator` |
+| `purchases < 0` khi tính `payables_turnover_credit`, mẫu số hợp lệ (`avg_payables > 0`, thành phần `>= 0`) | `invalid_input` |
+| `avg_receivables = 0` ở mẫu số vòng quay `CREDIT`, thành phần hợp lệ (`0` và `0`) | `zero_denominator` |
+| `avg_receivables < 0` ở mẫu số vòng quay `CREDIT` | `invalid_denominator` |
+| `avg_payables = 0` ở mẫu số vòng quay `CREDIT`, thành phần hợp lệ (`0` và `0`) | `zero_denominator` |
+| `avg_payables < 0` ở mẫu số vòng quay `CREDIT` | `invalid_denominator` |
 
-#### e) Thứ tự ưu tiên kiểm tra lỗi và bảng tổng hợp xử lý ngoại lệ
+#### e) Thứ tự ưu tiên kiểm tra lỗi khi lập trình (không chồng chéo) và quy tắc truyền trạng thái cho `CCC` / `CCC_CREDIT`
 
-Khi đồng thời phát sinh nhiều lỗi trên cùng một chỉ tiêu, áp dụng thứ tự ưu tiên kiểm tra:
+Khi đồng thời phát sinh nhiều lỗi trên cùng một chỉ tiêu, mã Python kiểm tra đúng theo trình tự sau:
 1. **Không áp dụng theo mô hình hoạt động** (đã xác minh không phát sinh hàng tồn kho cho `DIO`, kéo theo `CCC` và `CCC_CREDIT`) → `not_applicable`
 2. **Ô trống hoặc `NaN` ở biến đầu vào bắt buộc** → `missing_input`
-3. **Các biến trong cùng công thức khác phạm vi BCTC, kỳ bất thường không đủ 12 tháng hoặc chưa chuẩn hóa đơn vị** → `not_comparable`
-4. **Giá trị vô hạn (`inf`, `-inf`), sai kiểu số hoặc dữ liệu thành phần không hợp lệ** (số dư đầu/cuối kỳ âm bất thường dù bình quân dương; số dư bình quân âm ở tử số chỉ tiêu ngày) → `invalid_input`
-5. **Điều kiện mẫu số (`= 0` hoặc `< 0`)** → `zero_denominator` / `invalid_denominator`
-6. **Điều kiện tử số** (`credit_sales <= 0` hoặc `purchases <= 0` ở vòng quay `CREDIT` khi mẫu số hợp lệ) → `invalid_input`.
+3. **Các biến trong cùng công thức khác phạm vi BCTC, kỳ bất thường không đủ 12 tháng hoặc khác đồng tiền chưa có tỷ giá xác minh** → `not_comparable`
+4. **Giá trị vô hạn (`inf`, `-inf`) hoặc sai kiểu số** → `invalid_input`
+5. **Kiểm tra mẫu số và số dư bình quân/thành phần theo loại chỉ tiêu:**
+   - **Với chỉ tiêu vòng quay `CREDIT`** (`avg_*` nằm ở **mẫu số**):
+     - Bước 5a: Nếu `avg_* < 0` → trả ngay **`invalid_denominator`** (ưu tiên trước kiểm tra thành phần âm để đảm bảo `payables_begin = -90`, `payables_end = -70`, `avg_payables = -80` trả về đúng `invalid_denominator`).
+     - Bước 5b: Nếu `*_begin < 0` hoặc `*_end < 0` (tức `avg_* >= 0` nhưng có số dư thành phần âm bất thường) → trả **`invalid_input`**.
+     - Bước 5c: Nếu `avg_* == 0` (với số dư thành phần hợp lệ `0` và `0`) → trả **`zero_denominator`**.
+     - Bước 5d: Kiểm tra tử số: nếu `credit_sales <= 0` hoặc `purchases <= 0` → trả **`invalid_input`**.
+   - **Với chỉ tiêu ngày** (`revenue`/`cogs`/`credit_sales`/`purchases` nằm ở **mẫu số**, `avg_*` nằm ở **tử số**):
+     - Bước 5a: Nếu mẫu số `== 0` → trả **`zero_denominator`**; nếu mẫu số `< 0` → trả **`invalid_denominator`**.
+     - Bước 5b: Kiểm tra tử số: nếu `avg_* < 0` hoặc `*_begin < 0` hoặc `*_end < 0` → trả **`invalid_input`**.
+6. **Quy tắc truyền mã `status` cho `CCC` và `CCC_CREDIT`:** Khi một thành phần (`DSO`/`DSO_CREDIT`, `DIO`, `DPO`/`DPO_CREDIT`) trả về `N/A`, `CCC` / `CCC_CREDIT` trả về `N/A` và **kế thừa đúng mã `status` của thành phần không hợp lệ đó** (ví dụ `DSO_CREDIT` trả `zero_denominator` → `CCC_CREDIT` trả `zero_denominator`; `DPO_CREDIT` trả `invalid_denominator` → `CCC_CREDIT` trả `invalid_denominator`; `DPO` trả `invalid_input` → `CCC` trả `invalid_input`). Nếu nhiều thành phần cùng lỗi, chọn mã theo thứ tự ưu tiên: `not_applicable` → `missing_input` → `not_comparable` → `invalid_input` → `zero_denominator` → `invalid_denominator`.
 
 | Tình huống ngoại lệ | Quy tắc xử lý đầu ra | Mã `status` chuẩn | Ghi chú / Cảnh báo (`warning`) |
 |---|---|---|---|
@@ -252,9 +267,9 @@ Khi đồng thời phát sinh nhiều lỗi trên cùng một chỉ tiêu, áp d
 | Ô trống hoặc `NaN` ở biến bắt buộc (thiếu đầu/cuối kỳ, thiếu `revenue`/`cogs`/`credit_sales`/`purchases`) | Chỉ tiêu phụ thuộc trả `N/A`; **không ảnh hưởng** chỉ tiêu độc lập | `missing_input` | Không thay ô thiếu bằng `0` hay số cuối kỳ. Thiếu `credit_sales`/`purchases` không ảnh hưởng nhóm proxy. |
 | Các biến trong **cùng công thức** khác phạm vi BCTC hoặc kỳ không đủ 12 tháng | Để trống `value` cho chỉ tiêu bị trộn phạm vi/kỳ bất thường | `not_comparable` | Quy ước `days = 365` chỉ áp dụng cho kỳ đủ 12 tháng cùng phạm vi. |
 | Chỉ tiêu **đã tính hợp lệ** trên cùng phạm vi nhưng khác phạm vi với mẫu so sánh | **Giữ nguyên `value` và `status = ok`**; tách khỏi tập benchmark không tương đồng, ghi `peer_count = 0` vào cột `peer_count` nếu không có peer cùng phạm vi | `ok` | Ghi rõ trong `warning` lý do tách khỏi tập benchmark không tương đồng. |
-| Số dư đầu kỳ hoặc cuối kỳ âm bất thường dù bình quân vẫn dương (ví dụ `(-50 + 150) / 2 = 50`), hoặc giá trị `inf`/sai kiểu số | Chỉ tiêu phụ thuộc trả về `N/A` (để trống `value`) | `invalid_input` | Yêu cầu xác minh dữ liệu nguồn trên BCĐKT/thuyết minh; không tự đổi dấu (đồng bộ `efficiency_ratios.md`). |
-| Số dư bình quân âm (`avg_receivables < 0`, `avg_inventory < 0`, `avg_payables < 0`) | Chỉ tiêu ngày trả `N/A` (`invalid_input`); vòng quay `CREDIT` chia số dư âm trả `N/A` (`invalid_denominator`) | `invalid_input` *(chỉ tiêu ngày)*; `invalid_denominator` *(vòng quay `CREDIT`)* | Rà soát số liệu nguồn; giữ đúng phân loại tử số và mẫu số. |
-| `revenue`, `cogs`, `credit_sales`, `purchases` bằng `0` hoặc `< 0` | Với chỉ tiêu ngày (là mẫu số): trả `zero_denominator` / `invalid_denominator`. Với vòng quay `CREDIT` (là tử số, mẫu số hợp lệ): trả `invalid_input` | `zero_denominator` / `invalid_denominator` *(chỉ tiêu ngày)*; `invalid_input` *(vòng quay `CREDIT`)* | Xem bảng phân loại chi tiết tại Mục 8.1.d. |
+| Giá trị `inf`/`-inf`, sai kiểu số, hoặc số dư bình quân dương/`0` nhưng đầu/cuối kỳ âm bất thường (ví dụ `(-50 + 150) / 2 = 50`) | Chỉ tiêu phụ thuộc trả về `N/A` (để trống `value`) | `invalid_input` | Yêu cầu xác minh dữ liệu nguồn trên BCĐKT/thuyết minh; không tự đổi dấu (đồng bộ `efficiency_ratios.md`). |
+| Số dư bình quân âm (`avg_receivables < 0`, `avg_inventory < 0`, `avg_payables < 0`) | Chỉ tiêu ngày (nằm ở tử số) trả `N/A` (`invalid_input`); vòng quay `CREDIT` (nằm ở mẫu số) trả `N/A` (`invalid_denominator`) | `invalid_input` *(chỉ tiêu ngày & `CCC`/`CCC_CREDIT`)*; `invalid_denominator` *(vòng quay `CREDIT`)* | Thứ tự kiểm tra mẫu số âm ở vòng quay ưu tiên trước kiểm tra thành phần âm để không xung đột với `TC_WC_08a`. |
+| `revenue`, `cogs`, `credit_sales`, `purchases` bằng `0` hoặc `< 0` | Với chỉ tiêu ngày & `CCC`/`CCC_CREDIT` phụ thuộc: trả `zero_denominator` / `invalid_denominator`. Với vòng quay `CREDIT` (là tử số, mẫu số hợp lệ): trả `invalid_input` | `zero_denominator` / `invalid_denominator` *(chỉ tiêu ngày & `CCC`/`CCC_CREDIT`)*; `invalid_input` *(vòng quay `CREDIT`)* | Xem bảng phân loại chi tiết tại Mục 8.1.d. |
 | Số dư bình quân bằng `0` được công bố hợp lệ và mô hình vẫn áp dụng (`*_begin = 0`, `*_end = 0`) | `DSO` / `DIO` / `DPO` / `DSO_CREDIT` / `DPO_CREDIT` bằng `0.0` (`ok`); vòng quay `CREDIT` chia số dư `0` trả `N/A` (`zero_denominator`) | `ok` *(chỉ tiêu ngày)*; `zero_denominator` *(vòng quay `CREDIT`)* | Ghi chú xác nhận số dư thương mại/tồn kho bằng `0` hợp lệ theo BCTC nguồn. |
 | `CCC` hoặc `CCC_CREDIT` âm hợp lệ (`DSO + DIO < DPO`) | Giữ nguyên giá trị âm | `ok` | Không tự cắt về `0`; diễn giải gắn với chu kỳ thu tiền và chính sách thanh toán nhà cung cấp. |
 | Chỉ tiêu tính được hợp lệ nhưng không có doanh nghiệp so sánh hợp lệ | **Giữ nguyên `value` và `status = ok`**; ghi **`peer_count = 0` vào chính cột `peer_count`**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` | `ok` | Ghi rõ lý do thiếu benchmark vào `warning`; không đánh dấu bản thân chỉ tiêu là không hợp lệ. |
@@ -269,12 +284,19 @@ Khi đồng thời phát sinh nhiều lỗi trên cùng một chỉ tiêu, áp d
 | `TC_WC_04` | **Thiếu số dư đầu kỳ (ô trống / `NaN`):** giữ `TC_WC_01`, đặt `receivables_begin = NaN` | `DSO`, `DSO_CREDIT`, `CCC`, `CCC_CREDIT`, `receivables_turnover_credit` trả `N/A` (`missing_input`); `DIO`, `DPO`, `DPO_CREDIT`, `payables_turnover_credit` vẫn tính `ok`. |
 | `TC_WC_05` | **Thiếu bán chịu / mua chịu:** giữ `TC_WC_01`, đặt `credit_sales = NaN` và `purchases = NaN` | 4 mã proxy (`DSO`, `DIO`, `DPO`, `CCC`) giữ nguyên kết quả `ok`; 5 mã nhóm `CREDIT` trả `N/A` (`missing_input`). |
 | `TC_WC_06a` | **Mẫu số proxy `0` / âm:** tách 2 biến thể `cogs = 0` và `revenue = -100` | `cogs = 0`: `DIO`, `DPO`, `CCC`, `CCC_CREDIT` trả `N/A` (`zero_denominator`). `revenue = -100`: `DSO`, `CCC` trả `N/A` (`invalid_denominator`). Các chỉ tiêu không phụ thuộc giữ nguyên `ok`. |
-| `TC_WC_06b` | **Phân biệt tử số / mẫu số nhóm `CREDIT`:** tách 2 biến thể `credit_sales = 0` (`avg_receivables = 180 > 0`) và `purchases = -600` (`avg_payables = 80 > 0`) | Với `credit_sales = 0`: `DSO_CREDIT = N/A` (`zero_denominator`), `CCC_CREDIT = N/A`, nhưng `receivables_turnover_credit = N/A` (`invalid_input`). Với `purchases = -600`: `DPO_CREDIT = N/A` (`invalid_denominator`), `CCC_CREDIT = N/A`, nhưng `payables_turnover_credit = N/A` (`invalid_input`). |
+| `TC_WC_06b` | **Phân biệt tử số / mẫu số nhóm `CREDIT` và trạng thái `CCC_CREDIT`:** tách 2 biến thể `credit_sales = 0` (`avg_receivables = 180 > 0`) và `purchases = -600` (`avg_payables = 80 > 0`) | Với `credit_sales = 0`: `DSO_CREDIT = N/A` (`zero_denominator`), `CCC_CREDIT = N/A` (`zero_denominator`), `receivables_turnover_credit = N/A` (`invalid_input`). Với `purchases = -600`: `DPO_CREDIT = N/A` (`invalid_denominator`), `CCC_CREDIT = N/A` (`invalid_denominator`), `payables_turnover_credit = N/A` (`invalid_input`). |
 | `TC_WC_07` | **`CCC` âm hợp lệ:** `revenue = 1.200`, `cogs = 720`, `avg_rec = 60`, `avg_inv = 20`, `avg_pay = 120` (các số dư đầu/cuối đều `>= 0`) | `DSO = 18.25`, `DIO = 10.138889`, `DPO = 60.833333` → `CCC = -32.444444` ngày (`ok`, giữ nguyên dấu âm). |
-| `TC_WC_08a` | **Số dư bình quân âm:** `payables_begin = -90`, `payables_end = -70` (`avg_payables = -80`), `cogs = 720`, `purchases = 600` | `DPO = N/A` (`invalid_input`), `DPO_CREDIT = N/A` (`invalid_input`), `CCC`/`CCC_CREDIT = N/A`; riêng `payables_turnover_credit = N/A` (`invalid_denominator`). |
+| `TC_WC_08a` | **Số dư bình quân âm:** `payables_begin = -90`, `payables_end = -70` (`avg_payables = -80`), `cogs = 720`, `purchases = 600` | `DPO = N/A` (`invalid_input`), `DPO_CREDIT = N/A` (`invalid_input`), `CCC = N/A` (`invalid_input`), `CCC_CREDIT = N/A` (`invalid_input`); riêng `payables_turnover_credit = N/A` (`invalid_denominator`). |
 | `TC_WC_08b` | **Số dư thành phần âm bất thường dù bình quân dương:** `receivables_begin = -50`, `receivables_end = 150` (`avg_receivables = 50 > 0`), `revenue = 1.200`, `credit_sales = 900` | `DSO`, `DSO_CREDIT`, `CCC`, `CCC_CREDIT` và `receivables_turnover_credit` đều trả về `N/A` với `status = invalid_input`, kèm cảnh báo yêu cầu xác minh số dư đầu kỳ âm bất thường. |
 | `TC_WC_09` | **Kỳ không đủ năm / trộn phạm vi trong cùng công thức:** kỳ báo cáo 6 tháng hoặc trộn `revenue` hợp nhất với `receivables` riêng lẻ | Trả về `N/A` (`not_comparable`), không áp `days = 365`. *(Nếu cả bộ dữ liệu doanh nghiệp đều dùng BCTC riêng lẻ hợp lệ kỳ đủ năm nhưng khác phạm vi peer hợp nhất thì giữ `status = ok` và tách khỏi benchmark không tương đồng.)* |
 | `TC_WC_10` | **Không có benchmark hợp lệ:** giữ `TC_WC_01` nhưng không có doanh nghiệp so sánh hợp lệ | Giữ nguyên toàn bộ `value` và `status = ok` cho cả 9 chỉ tiêu; ghi **`peer_count = 0` vào chính cột `peer_count`**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và ghi cảnh báo thiếu benchmark ở `warning`. |
+
+*Tóm tắt kiểm tra nhanh `CCC_CREDIT` trong `TC_WC_06b` (phục vụ đối chiếu `test_ratios.py`):*
+
+| Tình huống | `CCC_CREDIT` | `status` |
+|---|---|---|
+| `credit_sales = 0` | `N/A` | `zero_denominator` |
+| `purchases = -600` | `N/A` | `invalid_denominator` |
 
 > **Lưu ý triển khai kiểm thử:** Khi triển khai mã Python, bổ sung bộ `SIM_WC_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_ratios.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
 
