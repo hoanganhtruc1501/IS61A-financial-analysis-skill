@@ -1,1 +1,268 @@
+# Quản trị vốn lưu động và Chu kỳ chuyển đổi tiền mặt (Working Capital & CCC)
 
+**Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
+**Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
+**Phiên bản:** 1.0  
+**Vai trò trong Skill:** [financial_formulas.md](financial_formulas.md) (Mục B.7, A.2, D.4) quy định công thức chuẩn; tài liệu này hướng dẫn Skill sử dụng 9 chỉ tiêu vốn lưu động và chu kỳ chuyển đổi tiền mặt (`CCC`) để đánh giá thời gian thu hồi công nợ, lưu kho vật tư/nhiên liệu, thanh toán nhà cung cấp và tác động lên dòng tiền kinh doanh (`CFO`) cùng thanh khoản của doanh nghiệp vận tải.
+
+> **Lưu ý về phạm vi mã chỉ tiêu & dữ liệu:**
+> - Chỉ tiêu **Vốn lưu động ròng (`working_capital = current_assets - current_liabilities`)** đã thuộc nhóm thanh khoản tại [liquidity_ratios.md](liquidity_ratios.md); tài liệu này chỉ tham chiếu liên kết, **không tạo mã trùng**.
+> - Toàn bộ con số trong tài liệu này là số liệu giả định/mô phỏng (`SIM_WC_FULL`, `SIM_A`, mẫu giả định `TMS`) dùng để thiết kế kiểm thử công thức và minh họa quy trình; **không phải** số liệu BCTC thực tế của `GMD`, `VSC`, `TMS`, `PVT` hay `HAH` và tuyệt đối không được gộp vào tập dữ liệu ngành thật.
+
+---
+
+## 1. Mục tiêu phân tích vốn lưu động và chu kỳ tiền mặt
+
+1. Đo lường số ngày vốn bị chiếm dụng ở khoản phải thu khách hàng (`DSO`), số ngày lưu giữ hàng tồn kho nhiên liệu/vật tư (`DIO`), thời gian tận dụng tín dụng nhà cung cấp (`DPO`) và tổng thời gian chu kỳ chuyển đổi tiền mặt (`CCC`) trong giai đoạn **2021–2025**.
+2. Phân tách minh bạch giữa **hệ tính đại diện (proxy)** dùng `revenue` và `cogs` (phục vụ so sánh thống nhất toàn mẫu) với **hệ tính theo bán/mua chịu (`CREDIT`)** khi doanh nghiệp công bố đủ `credit_sales` và `purchases` đúng phạm vi.
+3. So sánh hiệu quả quản trị vốn lưu động giữa các mô hình hoạt động đặc thù trong ngành (khai thác cảng biển, vận tải biển, giao nhận – kho vận logistics).
+4. Kết nối biến động `DSO`, `DIO`, `DPO`, `CCC` với dòng tiền hoạt động (`CFO` tại [cash_flow_analysis.md](cash_flow_analysis.md)), khả năng thanh toán (`working_capital`, `current_ratio` tại [liquidity_ratios.md](liquidity_ratios.md)) và tốc độ luân chuyển công nợ/tồn kho ([efficiency_ratios.md](efficiency_ratios.md)), từ đó đề xuất hướng kiểm tra và cải thiện có căn cứ dữ liệu.
+
+---
+
+## 2. Hệ thống 9 mã chỉ tiêu chính thức
+
+Giữ nguyên chính xác 9 mã chỉ tiêu (phân biệt chữ hoa/chữ thường) theo [financial_formulas.md](financial_formulas.md) Mục B.7 và quy ước `days = 365` cho kỳ tài chính đủ năm:
+
+### 2.1. Nhóm chuẩn (Proxy — dùng thống nhất để so sánh cùng ngành)
+
+| Mã chỉ tiêu | Tên chỉ tiêu | Công thức theo biến chuẩn | Đơn vị lưu |
+|---|---|---|---|
+| `DSO` | Số ngày phải thu (*Days Sales Outstanding*) | `avg_receivables / revenue * days` | `days` |
+| `DIO` | Số ngày tồn kho (*Days Inventory Outstanding*) | `avg_inventory / cogs * days` | `days` |
+| `DPO` | Số ngày phải trả (*Days Payables Outstanding*) | `avg_payables / cogs * days` | `days` |
+| `CCC` | Chu kỳ chuyển đổi tiền mặt (*Cash Conversion Cycle*) | `DSO + DIO - DPO` | `days` |
+
+### 2.2. Nhóm biến thể theo bán chịu / mua chịu (`CREDIT` — tính riêng khi có dữ liệu công bố)
+
+| Mã chỉ tiêu | Tên chỉ tiêu | Công thức theo biến chuẩn | Đơn vị lưu |
+|---|---|---|---|
+| `DSO_CREDIT` | Số ngày phải thu theo doanh thu bán chịu | `avg_receivables / credit_sales * days` | `days` |
+| `DPO_CREDIT` | Số ngày phải trả theo giá trị mua chịu | `avg_payables / purchases * days` | `days` |
+| `CCC_CREDIT` | Chu kỳ tiền mặt theo bán/mua chịu | `DSO_CREDIT + DIO - DPO_CREDIT` | `days` |
+| `receivables_turnover_credit` | Vòng quay phải thu theo bán chịu | `credit_sales / avg_receivables` | `times` |
+| `payables_turnover_credit` | Vòng quay phải trả theo mua chịu | `purchases / avg_payables` | `times` |
+
+> **Quy tắc tách hệ tính bắt buộc:** Không trộn `DSO`/`DPO`/`CCC` (proxy) với `DSO_CREDIT`/`DPO_CREDIT`/`CCC_CREDIT` trong cùng công thức hoặc cùng bảng so sánh ngành; tuyệt đối không ghép một vế proxy với một vế `CREDIT` để tính `CCC_CREDIT`.
+
+---
+
+## 3. Dữ liệu đầu vào, biến bình quân và chuẩn hóa
+
+### 3.1. Danh mục biến đầu vào chuẩn
+
+Toàn bộ tên biến tuân thủ [data_dictionary.md](data_dictionary.md) (chữ thường, `snake_case`):
+
+| Tên biến chuẩn | Ý nghĩa | Nguồn BCTC | Lưu ý phạm vi bắt buộc |
+|---|---|---|---|
+| `revenue` | Doanh thu thuần | KQKD | Mẫu số đại diện (proxy) của `DSO` |
+| `cogs` | Giá vốn hàng bán | KQKD | Chuẩn hóa độ lớn dương; mẫu số của `DIO` và mẫu số proxy của `DPO` |
+| `receivables_begin`, `receivables_end` | Phải thu thương mại khách hàng đầu kỳ và cuối kỳ | BCĐKT / Thuyết minh | Chỉ lấy **phải thu khách hàng** (phạm vi ngắn/dài hạn và xử lý dự phòng nhất quán), không dùng tổng phải thu |
+| `inventory_begin`, `inventory_end` | Hàng tồn kho thuần sau dự phòng đầu kỳ và cuối kỳ | BCĐKT | Giá trị ghi sổ thuần; phân biệt số `0` công bố với mô hình không có tồn kho |
+| `payables_begin`, `payables_end` | Phải trả người bán thương mại đầu kỳ và cuối kỳ | BCĐKT / Thuyết minh | Chỉ lấy **phải trả người bán thương mại**, tuyệt đối không dùng toàn bộ nợ phải trả |
+| `credit_sales` | Doanh thu bán chịu thuần | Thuyết minh / BCTC công khai | Chỉ dùng khi nguồn công bố rõ và cùng phạm vi với phải thu; **không tự suy** từ `revenue` |
+| `purchases` | Giá trị hàng hóa/dịch vụ mua chịu trong kỳ | Thuyết minh / BCTC công khai | Chỉ dùng khi nguồn công bố rõ và cùng phạm vi với phải trả; **không tự suy** từ `cogs` |
+
+### 3.2. Biến dẫn xuất bình quân và quy tắc chuẩn hóa
+
+- **Biến bình quân (không phải cột nhập mới):**
+  - `avg_receivables = (receivables_begin + receivables_end) / 2`
+  - `avg_inventory = (inventory_begin + inventory_end) / 2`
+  - `avg_payables = (payables_begin + payables_end) / 2`
+- **Không thay số đầu kỳ thiếu bằng số cuối kỳ hoặc `0`:** Năm 2021 bắt buộc thu thập số dư cuối năm 2020 (hoặc đầu kỳ 2021 tương đương) để tính số dư bình quân; nếu thiếu số đầu kỳ hoặc cuối kỳ thì chỉ tiêu phụ thuộc trả về `N/A` (`missing_input`).
+- **Quy ước số ngày (`days = 365`) và kỳ báo cáo đủ 12 tháng:** Áp dụng cố định `days = 365` cho kỳ tài chính đủ năm (nhất quán tài liệu TCDN W7+8+9). Kỳ bất thường (không đủ 12 tháng) phải đánh dấu `not_comparable`, không đem so sánh trực tiếp với kỳ đủ năm và không cộng dồn chỉ tiêu ngày giữa các tháng/quý.
+- **Phạm vi BCTC và tiền tệ:** Ưu tiên BCTC hợp nhất năm đã kiểm toán (`consolidated`, `audited = true`); nếu dùng BCTC riêng lẻ phải ghi rõ phạm vi, lý do và tình trạng kiểm toán. Quy đổi tiền tệ về cùng đơn vị chuẩn (`giá trị gốc × unit`) đúng một lần; ghi nhận `restated = true` nếu dùng số liệu điều chỉnh hồi tố. Không làm tròn số dư bình quân hay `DSO`/`DIO`/`DPO` trước khi tính `CCC` hoặc trung vị.
+- **Đồng bộ với [input_template.xlsx](../assets/input_template.xlsx):** File `input_template.xlsx` đã được đồng bộ với `data_dictionary.md` và `financial_formulas.md` (từ commit `2e2ca8e`), bao gồm **74 trường dữ liệu** trong sheet `Financials` (thuộc bộ mẫu **9 sheet Excel** và **63 công thức tham chiếu**), đã thiết lập đầy đủ các biến đầu vào cho cả 9 chỉ tiêu nhóm vốn lưu động. Nếu thiếu dữ liệu trong thực tế công bố (đặc biệt `credit_sales`, `purchases`), chỉ tiêu phụ thuộc trả về `N/A` (`missing_input`).
+
+---
+
+## 4. Đặc tả chi tiết từng chỉ tiêu
+
+### 4.1. Nhóm chỉ tiêu ngày chuẩn (Proxy)
+
+1. **`DSO` (`avg_receivables / revenue * 365`, đơn vị `days`):** Đo số ngày bình quân vốn bị khách hàng chiếm dụng tính theo proxy doanh thu thuần. Điều kiện: `revenue > 0`, `avg_receivables >= 0`.
+2. **`DIO` (`avg_inventory / cogs * 365`, đơn vị `days`):** Đo số ngày bình quân tồn kho vật tư, nhiên liệu, phụ tùng nằm trong doanh nghiệp trước khi đưa vào giá vốn. Điều kiện: `cogs > 0`, `avg_inventory >= 0`. Nếu doanh nghiệp xác nhận mô hình kinh doanh không có hàng tồn kho → `not_applicable`; nếu có tồn kho bằng `0` được công bố hợp lệ → `DIO = 0`.
+3. **`DPO` (`avg_payables / cogs * 365`, đơn vị `days`):** Đo thời gian bình quân doanh nghiệp thanh toán cho nhà cung cấp theo proxy giá vốn. Điều kiện: `cogs > 0`, `avg_payables >= 0`.
+4. **`CCC` (`DSO + DIO - DPO`, đơn vị `days`):**
+
+$$
+\mathrm{CCC} = \mathrm{DSO} + \mathrm{DIO} - \mathrm{DPO}
+$$
+
+Đo số ngày ròng từ khi doanh nghiệp chi tiền thanh toán đầu vào đến khi thu được tiền bán hàng/dịch vụ. Bắt buộc có đủ cả 3 thành phần `DSO`, `DIO`, `DPO` hợp lệ (`status = ok`) và cùng hệ tính proxy. `CCC` âm là giá trị hợp lệ (cho thấy doanh nghiệp thu tiền nhanh hơn hoặc giữ tiền nhà cung cấp lâu hơn chu kỳ tồn kho + phải thu), tuyệt đối **không tự cắt về `0`**.
+
+### 4.2. Nhóm chỉ tiêu biến thể theo bán chịu / mua chịu (`CREDIT`)
+
+5. **`DSO_CREDIT` (`avg_receivables / credit_sales * 365`, đơn vị `days`):** Đo số ngày phải thu sát thực hơn khi có doanh thu bán chịu công bố cùng phạm vi (`credit_sales > 0`, `avg_receivables >= 0`).
+6. **`DPO_CREDIT` (`avg_payables / purchases * 365`, đơn vị `days`):** Đo số ngày phải trả sát thực hơn khi có giá trị mua chịu công bố cùng phạm vi (`purchases > 0`, `avg_payables >= 0`).
+7. **`CCC_CREDIT` (`DSO_CREDIT + DIO - DPO_CREDIT`, đơn vị `days`):** Chu kỳ chuyển đổi tiền mặt theo dữ liệu bán/mua chịu. Yêu cầu đủ cả `DSO_CREDIT`, `DIO` và `DPO_CREDIT` hợp lệ; không thay thế một vế bị thiếu bằng `DSO` hoặc `DPO` proxy.
+8. **`receivables_turnover_credit` (`credit_sales / avg_receivables`, đơn vị `times`):** Số vòng quay phải thu theo doanh thu bán chịu (`credit_sales > 0`, `avg_receivables > 0`).
+9. **`payables_turnover_credit` (`purchases / avg_payables`, đơn vị `times`):** Số vòng quay phải trả theo giá trị mua chịu (`purchases > 0`, `avg_payables > 0`).
+
+---
+
+## 5. Ví dụ tính toán và kiểm tra chéo (`SIM_WC_FULL`)
+
+### 5.1. Bộ số liệu giả định (`SIM_WC_FULL`, năm 2025)
+
+Sử dụng bộ số liệu giả định thống nhất với [financial_formulas.md](financial_formulas.md) Mục A.2 (đơn vị: **tỷ VND**, `days = 365`):
+- KQKD & thuyết minh: `revenue = 1.200`; `cogs = 720`; `credit_sales = 900`; `purchases = 600`.
+- Số dư đầu kỳ / cuối kỳ và bình quân:
+  - Phải thu khách hàng: `receivables_begin = 160`, `receivables_end = 200` → `avg_receivables = 180`.
+  - Hàng tồn kho: `inventory_begin = 90`, `inventory_end = 110` → `avg_inventory = 100`.
+  - Phải trả người bán: `payables_begin = 70`, `payables_end = 90` → `avg_payables = 80`.
+
+### 5.2. Bảng kết quả tính toán 9 chỉ tiêu
+
+| Mã chỉ tiêu | Phép tính | Giá trị lưu chưa làm tròn | Kết quả hiển thị | Đơn vị |
+|---|---|---:|---:|---|
+| `DSO` | `180 / 1.200 * 365` | `54.7500000000` | `54,75` | `days` |
+| `DIO` | `100 / 720 * 365` | `50.6944444444` | `50,69` | `days` |
+| `DPO` | `80 / 720 * 365` | `40.5555555556` | `40,56` | `days` |
+| `CCC` | `54.75 + 50.6944444444 - 40.5555555556` | `64.8888888889` | `64,89` | `days` |
+| `DSO_CREDIT` | `180 / 900 * 365` | `73.0000000000` | `73,00` | `days` |
+| `DPO_CREDIT` | `80 / 600 * 365` | `48.6666666667` | `48,67` | `days` |
+| `CCC_CREDIT` | `73.00 + 50.6944444444 - 48.6666666667` | `75.0277777778` | `75,03` | `days` |
+| `receivables_turnover_credit` | `900 / 180` | `5.0000000000` | `5,00` | `times` |
+| `payables_turnover_credit` | `600 / 80` | `7.5000000000` | `7,50` | `times` |
+
+*(Ghi chú: Tính `CCC` và `CCC_CREDIT` trực tiếp từ giá trị chưa làm tròn của từng thành phần; sai khác ở chữ số thập phân thứ 2 khi cộng tay các số đã làm tròn hiển thị là bình thường.)*
+
+### 5.3. Đối chiếu liên kết với nhóm vòng quay ([efficiency_ratios.md](efficiency_ratios.md))
+
+Khi vòng quay dương và dùng đúng cùng tử số/mẫu số (`days = 365`), kiểm tra đẳng thức nghịch đảo trong sai số máy tính (`math.isclose`, `abs_tol = 1e-10`):
+- `DSO = 365 / receivables_turnover = 365 / (1.200 / 180) = 365 / 6.6666666667 = 54.75` ngày (khớp).
+- `DIO = 365 / inventory_turnover = 365 / (720 / 100) = 365 / 7.20 = 50.6944444444` ngày (khớp).
+- `DPO = 365 / payables_turnover = 365 / (720 / 80) = 365 / 9.00 = 40.5555555556` ngày (khớp).
+- `DSO_CREDIT = 365 / receivables_turnover_credit = 365 / 5.00 = 73.00` ngày (khớp).
+- `DPO_CREDIT = 365 / payables_turnover_credit = 365 / 7.50 = 48.6666666667` ngày (khớp).
+
+---
+
+## 6. Diễn giải theo đặc thù ngành vận tải, cảng biển và logistics
+
+### 6.1. Khung chẩn đoán biến động theo từng chỉ tiêu
+
+Áp dụng khung `WHAT → WHY → SO WHAT → WHAT NEXT`, coi các nguyên nhân dưới đây là **giả thuyết cần kiểm chứng** bằng thuyết minh BCTC, báo cáo thường niên và dữ liệu phân khúc trước khi kết luận:
+
+| Chỉ tiêu | Khi **tăng**, cần kiểm tra các giả thuyết | Khi **giảm**, cần kiểm tra các giả thuyết | Dữ liệu đối chiếu xác minh |
+|---|---|---|---|
+| `DSO` / `DSO_CREDIT` | Kéo dài thời gian đối soát chứng từ cước/xếp dỡ với hãng tàu và chủ hàng lớn; nới lỏng điều khoản tín dụng để giữ khách; phát sinh nợ quá hạn khó thu. | Thu hồi công nợ hiệu quả hơn; tăng tỷ trọng khách hàng trả ngay/đặt cọc; thay đổi cơ cấu mảng dịch vụ sang nhóm thu tiền nhanh. | Thuyết minh tuổi nợ phải thu, dự phòng phải thu khó đòi, mức tập trung khách hàng lớn, biến động phải thu trên BCLCTT. |
+| `DIO` | Dự trữ nhiên liệu hàng hải (*bunker*), dầu mỡ, vật tư và phụ tùng bảo trì đội tàu/cẩu cảng tăng để đón đầu giá dầu hoặc chuẩn bị kỳ lên đà/sửa chữa lớn; hàng tồn kho chậm luân chuyển tăng. | Quản trị vật tư tinh gọn hơn; tồn kho nhiên liệu cuối kỳ giảm do biến động giá dầu giảm hoặc tối ưu kế hoạch mua sắm; cảnh báo nếu dự trữ xuống quá thấp gây rủi ro gián đoạn khai thác. | Thuyết minh cơ cấu hàng tồn kho (nguyên vật liệu, nhiên liệu, công cụ dụng cụ), dự phòng giảm giá HTK, giá dầu/nhiên liệu. |
+| `DPO` / `DPO_CREDIT` | Tận dụng được điều khoản thanh toán thuận lợi hơn từ nhà cung cấp nhiên liệu, thuê tàu, dịch vụ cảng; **hoặc** tín hiệu tiêu cực do doanh nghiệp thiếu tiền mặt nên chậm thanh toán. | Trả nợ nhà cung cấp nhanh hơn (hưởng chiết khấu thanh toán sớm hoặc nhà cung cấp siết hạn mức tín dụng); giá vốn thay đổi mạnh làm lệch mẫu số proxy. | Thuyết minh phải trả người bán theo đối tác/kỳ hạn, lịch sử chậm trả (nếu có), `cash_ratio` và `CFO`. |
+| `CCC` / `CCC_CREDIT` | Thời gian vốn bị chiếm dụng dài hơn, làm tăng nhu cầu tài trợ vốn lưu động ngắn hạn và gây áp lực trực tiếp lên `CFO`. | Rút ngắn chu kỳ vốn lưu động, giải phóng tiền mặt. Tuy nhiên, **`CCC` giảm không tự động tốt** nếu đạt được bằng cách cắt giảm tồn kho vật tư dưới mức an toàn hoặc kéo dài `DPO` do mất khả năng thanh toán đúng hạn. | Phân rã mức đóng góp của `ΔDSO`, `ΔDIO`, `ΔDPO` vào `ΔCCC`; đối chiếu `working_capital`, `current_ratio` và `CFO`. |
+
+### 6.2. Liên hệ giữa `CCC`, thanh khoản và dòng tiền (`CFO`)
+
+- **Phân biệt `CCC` âm hợp lệ:** Một số doanh nghiệp khai thác cảng hoặc giao nhận có thu phí nhanh/ứng trước của khách hàng (`DSO` thấp), hầu như không giữ hàng hóa thương mại (`DIO` rất thấp) trong khi có chu kỳ thanh toán nhà cung cấp dài hơn (`DPO` cao) có thể đạt **`CCC < 0`**. Đây là lợi thế tài trợ vốn lưu động hợp lệ nếu `DPO` nằm trong điều khoản bình thường và không phát sinh áp lực thanh toán quá hạn.
+- **Bằng chứng minh họa từ tài liệu học phần (case giả lập Lumen Electronics):** Doanh thu năm 2025 tăng `20,0%` và LNST tăng `8,1%`, nhưng `CCC` bình quân tháng kéo dài thêm `41,10` ngày (từ `56,33` lên `97,43` ngày, chủ yếu do `DSO` tăng `27,05` ngày và `DIO` tăng `15,95` ngày trong khi `DPO` chỉ tăng `1,91` ngày), đi kèm `OCF` giảm khoảng `90,5%`. Điều này nhấn mạnh nguyên tắc: **tăng trưởng doanh thu phải luôn được đọc cùng biến động vốn lưu động và dòng tiền kinh doanh**.
+- **Định hướng đề xuất quản trị có căn cứ:** Chỉ đề xuất siết điều khoản tín dụng khách hàng, chiết khấu thanh toán sớm, tối ưu kế hoạch dự trữ nhiên liệu/phụ tùng hoặc đàm phán lại kỳ hạn thanh toán nhà cung cấp khi đã kiểm chứng rõ thành phần chính kéo dài `CCC` và đánh giá đủ đánh đổi (rủi ro mất khách hàng, chi phí chiết khấu, rủi ro thiếu vật tư vận hành hoặc ảnh hưởng quan hệ nhà cung cấp).
+
+---
+
+## 7. Phương pháp so sánh trung vị (Benchmarking)
+
+### 7.1. Nguyên tắc phân nhóm và quy ước tính tứ phân vị
+
+- **Tách biệt tuyệt đối Proxy và `CREDIT`:** Chỉ so sánh `DSO`, `DPO`, `CCC` trong cùng nhóm proxy; chỉ so sánh `DSO_CREDIT`, `DPO_CREDIT`, `CCC_CREDIT`, `receivables_turnover_credit`, `payables_turnover_credit` trong cùng nhóm `CREDIT`. Tuyệt đối **không trộn** hai phương pháp trong cùng một tập tính trung vị.
+- **Điều kiện tương đồng và chống đếm trùng:** Lọc các giá trị hữu hạn có `status = ok`, cùng năm, cùng mã chỉ tiêu, kỳ đủ 12 tháng, cùng phạm vi BCTC và xem xét đặc thù phân khúc (cảng biển, vận tải biển, giao nhận). Mỗi khóa `company_id + year + metric` chỉ được tính đúng một lần.
+- **Giữ nguyên giá trị âm và bằng `0` hợp lệ:** Giữ `CCC < 0` hợp lệ và `DSO`/`DIO`/`DPO = 0` hợp lệ (khi số dư bằng `0` được công bố và mô hình áp dụng) trong tập tính trung vị và tứ phân vị; không tự cắt về `0`, không tự winsorize và không loại giá trị chỉ vì bất lợi.
+- **Phân biệt tập mẫu và xác minh mã ngành:** Trung vị tính trên 5 doanh nghiệp của nhóm (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`) phải gọi là **trung vị mẫu so sánh**, không mặc nhiên là trung vị toàn ngành. Xác minh mã `industry_icb_l3` từ nguồn chính thức (không tự điền, không trộn hệ mã `502060` và `2770`). Ghi rõ `peer_set_id`, danh sách mã, `peer_count`, có/không bao gồm doanh nghiệp mục tiêu và hạn chế cỡ mẫu nhỏ.
+- **Quy ước tính trung vị và tứ phân vị (trên số chưa làm tròn, nhất quán Excel & Python):**
+
+| Công cụ | Phương pháp tính `industry_median`, `industry_q1`, `industry_q3` |
+|---|---|
+| Excel | `MEDIAN`, `QUARTILE.INC(..., 1)` và `QUARTILE.INC(..., 3)` |
+| Python Pandas | `median()`, `quantile(0.25, interpolation="linear")` và `quantile(0.75, interpolation="linear")` |
+
+*(Thống nhất chính thức toàn Skill tại [industry_benchmark.md](industry_benchmark.md).)*
+
+### 7.2. Ví dụ so sánh trung vị `CCC` (proxy) giả định
+
+Giả sử `CCC` proxy năm 2025 hoàn toàn giả định của 5 mã trong mẫu so sánh (`peer_count = 5`, bao gồm doanh nghiệp mục tiêu):
+- Số liệu giả định: `40`, `50`, `65` (`TMS`), `70`, `80` ngày.
+- Sắp xếp tăng dần: `40`, `50`, `65`, `70`, `80`.
+- Kết quả thống kê mẫu so sánh:
+  - **Trung vị mẫu so sánh (`industry_median`):** `65,00` ngày
+  - **Tứ phân vị (`industry_q1` / `industry_q3`):** `50,00` ngày / `70,00` ngày
+  - **Chênh lệch (`gap`) của `TMS` giả định:** `65 - 65 = 0` ngày (nằm đúng mức trung vị mẫu so sánh; đơn vị của `gap` là **ngày** đối với chỉ tiêu `days`, và **lần** đối với chỉ tiêu vòng quay `times`).
+
+---
+
+## 8. Quy tắc xử lý ngoại lệ và thiết kế ca kiểm thử
+
+### 8.1. Thứ tự ưu tiên kiểm tra lỗi và bảng xử lý ngoại lệ chuẩn
+
+Áp dụng đúng bộ **7 mã `status` chuẩn** (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) theo thứ tự ưu tiên kiểm tra:
+1. **Không áp dụng theo mô hình hoạt động** (xác nhận không có hàng tồn kho đối với `DIO`) → `not_applicable`
+2. **Thiếu biến đầu vào bắt buộc** (thiếu số đầu/cuối kỳ, thiếu `revenue`/`cogs`/`credit_sales`/`purchases`) → `missing_input`
+3. **Kỳ bất thường không đủ 12 tháng, khác phạm vi BCTC hoặc trộn proxy/`CREDIT`** → `not_comparable`
+4. **Dữ liệu không hữu hạn (`inf`, sai kiểu số) hoặc số dư bình quân âm bất thường ở tử số chỉ tiêu ngày** → `invalid_input`
+5. **Điều kiện mẫu số (`= 0` hoặc `< 0`)** → `zero_denominator` / `invalid_denominator`.
+
+| Tình huống ngoại lệ | Quy tắc xử lý đầu ra | Mã `status` chuẩn | Ghi chú / Cảnh báo (`warning`) |
+|---|---|---|---|
+| Mô hình kinh doanh được xác nhận không có hàng tồn kho | `DIO = N/A`; kéo theo `CCC` và `CCC_CREDIT` không tính được (để trống `value`) | `not_applicable` *(cho `DIO`)*; `not_applicable` hoặc `missing_input` kèm lý do thiếu `DIO` *(cho `CCC`/`CCC_CREDIT`)* | Ghi rõ lý do mô hình không có hàng tồn kho nên không tính `DIO` và `CCC`; không tự gán `DIO = 0` khi chưa xác nhận áp dụng. |
+| Thiếu số dư đầu kỳ hoặc cuối kỳ (`*_begin`, `*_end`) | Chỉ tiêu phụ thuộc trả về `N/A` (để trống `value`) | `missing_input` | Không dùng số cuối kỳ thay bình quân và không điền `0` cho ô thiếu. |
+| Thiếu `credit_sales` hoặc `purchases` | Chỉ các mã `*_CREDIT` và `*_turnover_credit` tương ứng trả về `N/A`; **không ảnh hưởng** nhóm proxy (`DSO`, `DIO`, `DPO`, `CCC`) | `missing_input` | Không tự suy `credit_sales = revenue` hay `purchases = cogs`. |
+| Kỳ báo cáo không đủ 12 tháng hoặc khác phạm vi BCTC (`consolidated` vs `separate`) | Không tính / không so sánh cùng kỳ đủ năm | `not_comparable` | Quy ước `days = 365` chỉ áp dụng cho kỳ đủ năm cùng phạm vi. |
+| Số dư bình quân âm bất thường (`avg_receivables < 0`, `avg_inventory < 0`, `avg_payables < 0`) hoặc dữ liệu không hữu hạn | Chỉ tiêu ngày (`DSO`, `DIO`, `DPO`, `DSO_CREDIT`, `DPO_CREDIT`) trả `N/A`; vòng quay `CREDIT` chia số dư âm trả `N/A` | `invalid_input` *(cho chỉ tiêu ngày / sai kiểu)*; `invalid_denominator` *(cho vòng quay `CREDIT` có mẫu số âm)* | Rà soát số liệu nguồn trên BCĐKT/thuyết minh; không tự đổi dấu. |
+| Mẫu số `revenue`, `cogs`, `credit_sales`, `purchases` bằng `0` hoặc âm (`< 0`) | Chỉ tiêu phụ thuộc trả về `N/A` | `zero_denominator` *(nếu `= 0`)*; `invalid_denominator` *(nếu `< 0`)* | Mẫu số doanh thu/giá vốn/bán chịu/mua chịu bắt buộc `> 0`. |
+| Số dư bình quân bằng `0` được công bố hợp lệ và mô hình vẫn áp dụng | `DSO` / `DIO` / `DPO` / `DSO_CREDIT` / `DPO_CREDIT` bằng `0.0` (`ok`); vòng quay `CREDIT` chia số dư `0` trả về `N/A` | `ok` *(cho chỉ tiêu ngày)*; `zero_denominator` *(cho vòng quay `CREDIT`)* | Ghi chú xác nhận số dư thương mại/tồn kho bằng `0` hợp lệ theo BCTC nguồn. |
+| `CCC` hoặc `CCC_CREDIT` âm hợp lệ (`DSO + DIO < DPO`) | Giữ nguyên giá trị âm | `ok` | Không tự cắt về `0`; diễn giải gắn với chu kỳ thu tiền và chính sách thanh toán nhà cung cấp. |
+| Chỉ tiêu tính được hợp lệ nhưng không có dữ liệu peer hợp lệ | **Giữ nguyên `value` và `status = ok`** cho bản thân chỉ tiêu; để trống các cột benchmark | `ok` | Ghi rõ `peer_count = 0` và lý do thiếu benchmark vào `warning`; không đánh dấu bản thân chỉ tiêu là không hợp lệ. |
+
+### 8.2. Danh mục 10 ca kiểm thử bắt buộc (Thiết kế kiểm thử)
+
+| Mã ca test | Kịch bản đầu vào (đơn vị giả định: tỷ VND, `days = 365`) | Kết quả kỳ vọng |
+|---|---|---|
+| `TC_WC_01` | **Đủ dữ liệu (`SIM_WC_FULL`):** `revenue = 1.200`, `cogs = 720`, `rec = 160/200`, `inv = 90/110`, `pay = 70/90`, `credit_sales = 900`, `purchases = 600` | Đủ 9 kết quả khớp Mục 5.2 (`DSO = 54.75`, `DIO = 50.694444`, `DPO = 40.555556`, `CCC = 64.888889`, `DSO_CREDIT = 73`, `DPO_CREDIT = 48.666667`, `CCC_CREDIT = 75.027778`, `rec_turn_credit = 5`, `pay_turn_credit = 7.5`; tất cả `ok`) và khớp `365 / vòng quay`. |
+| `TC_WC_02` | **Số dư bình quân bằng `0` hợp lệ:** giữ `TC_WC_01`, đặt `inventory_begin = inventory_end = 0` (xác nhận mô hình vẫn áp dụng) hoặc `receivables_begin = receivables_end = 0` | `DIO = 0.0` (`ok`), `CCC = 54.75 + 0 - 40.555556 = 14.194444` (`ok`). Nếu `avg_receivables = 0`: `DSO = 0.0` (`ok`), `DSO_CREDIT = 0.0` (`ok`), nhưng `receivables_turnover_credit = N/A` (`zero_denominator`). |
+| `TC_WC_03` | **Mô hình không có hàng tồn kho:** xác nhận doanh nghiệp giao nhận không có hoạt động lưu kho | `DIO = N/A` (`not_applicable`); `CCC` và `CCC_CREDIT` trả `N/A` kèm ghi chú thiếu thành phần `DIO` do không áp dụng; `DSO`, `DPO`, `DSO_CREDIT`, `DPO_CREDIT` vẫn tính bình thường. |
+| `TC_WC_04` | **Thiếu số dư đầu kỳ:** giữ `TC_WC_01`, bỏ trống `receivables_begin` | `DSO`, `DSO_CREDIT`, `CCC`, `CCC_CREDIT`, `receivables_turnover_credit` trả `N/A` (`missing_input`); `DIO`, `DPO`, `DPO_CREDIT`, `payables_turnover_credit` vẫn tính `ok`. |
+| `TC_WC_05` | **Thiếu bán chịu / mua chịu:** giữ `TC_WC_01`, bỏ trống `credit_sales` và `purchases` | 4 mã proxy (`DSO`, `DIO`, `DPO`, `CCC`) giữ nguyên kết quả `ok`; 5 mã nhóm `CREDIT` trả `N/A` (`missing_input`). |
+| `TC_WC_06` | **Mẫu số bằng `0` hoặc âm:** tách 2 biến thể `cogs = 0` và `revenue = -100` | Khi `cogs = 0`: `DIO`, `DPO`, `CCC`, `CCC_CREDIT` trả `N/A` (`zero_denominator`); `DSO`, `DSO_CREDIT`, `DPO_CREDIT`, vòng quay `CREDIT` không phụ thuộc `cogs` vẫn giữ kết quả. Khi `revenue = -100`: `DSO`, `CCC` trả `N/A` (`invalid_denominator`). |
+| `TC_WC_07` | **`CCC` âm hợp lệ:** `revenue = 1.200`, `cogs = 720`, `avg_rec = 60`, `avg_inv = 20`, `avg_pay = 120` | `DSO = 18.25`, `DIO = 10.138889`, `DPO = 60.833333` → `CCC = -32.444444` ngày (`ok`, giữ nguyên dấu âm). |
+| `TC_WC_08` | **Số dư bình quân âm bất thường:** `avg_receivables = -50`, `revenue = 1.200`, `credit_sales = 900` | `DSO = N/A` (`invalid_input`), `DSO_CREDIT = N/A` (`invalid_input`), `CCC`/`CCC_CREDIT = N/A`; riêng `receivables_turnover_credit = N/A` (`invalid_denominator`). |
+| `TC_WC_09` | **Kỳ không đủ năm / khác phạm vi:** kỳ báo cáo 6 tháng hoặc trộn `revenue` hợp nhất với `receivables` riêng lẻ | Trả về `N/A` (`not_comparable`), không áp `days = 365` và không gộp vào benchmark. |
+| `TC_WC_10` | **Không có benchmark hợp lệ (`peer_count = 0`):** giữ `TC_WC_01` nhưng không có peer | Giữ nguyên toàn bộ `value` và `status = ok` cho cả 9 chỉ tiêu; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và ghi cảnh báo thiếu benchmark ở `warning`. |
+
+> **Lưu ý triển khai kiểm thử:** Khi triển khai mã Python, bổ sung bộ `SIM_WC_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_ratios.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
+
+---
+
+## 9. Chuẩn hóa định dạng đầu ra (`Ratio_Results`)
+
+Kết quả tính toán 9 chỉ tiêu vốn lưu động được ghi vào bảng `Ratio_Results` theo đúng schema tại [data_dictionary.md](data_dictionary.md) (tương thích với `scripts/generate_report.py`).
+
+### 9.1. Ví dụ bảng đầu ra chuẩn (`SIM_WC_FULL`, năm 2025)
+
+| company_id | year | metric | value | unit | status | source |
+|---|---:|---|---:|---|---|---|
+| SIM_WC_FULL | 2025 | DSO | 54.75 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: proxy (revenue), days=365 |
+| SIM_WC_FULL | 2025 | DIO | 50.6944444444 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: cogs, days=365 |
+| SIM_WC_FULL | 2025 | DPO | 40.5555555556 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: proxy (cogs), days=365 |
+| SIM_WC_FULL | 2025 | CCC | 64.8888888889 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: proxy (DSO + DIO - DPO) |
+| SIM_WC_FULL | 2025 | DSO_CREDIT | 73.0 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: credit (credit_sales), days=365 |
+| SIM_WC_FULL | 2025 | DPO_CREDIT | 48.6666666667 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: credit (purchases), days=365 |
+| SIM_WC_FULL | 2025 | CCC_CREDIT | 75.0277777778 | days | ok | Dữ liệu mô phỏng A.2; phương pháp: credit (DSO_CREDIT + DIO - DPO_CREDIT) |
+| SIM_WC_FULL | 2025 | receivables_turnover_credit | 5.0 | times | ok | Dữ liệu mô phỏng A.2; phương pháp: credit (credit_sales / avg_receivables) |
+| SIM_WC_FULL | 2025 | payables_turnover_credit | 7.5 | times | ok | Dữ liệu mô phỏng A.2; phương pháp: credit (purchases / avg_payables) |
+
+### 9.2. Quy ước schema 15 cột chuẩn và lưu trữ dữ liệu
+
+- **Đầy đủ 15 cột chuẩn của `Ratio_Results` (đúng thứ tự):** `company_id`, `year`, `industry_icb_l3`, `metric`, `value`, `unit`, `industry_median`, `industry_q1`, `industry_q3`, `peer_count`, `peer_set_id`, `gap`, `status`, `warning`, `source`. Không tự ý thêm cột tùy ý; mọi đề xuất thay đổi schema phải thống nhất qua nhóm.
+- **Quy ước kiểu giá trị và đơn vị:** Cột `value` lưu dạng số thực chưa làm tròn theo độ chính xác máy; tuyệt đối **không** thêm chữ `"ngày"`, `"lần"` hay dấu phân cách chuỗi vào `value`. Dùng `unit = days` cho 7 chỉ tiêu ngày (`DSO`, `DIO`, `DPO`, `CCC`, `DSO_CREDIT`, `DPO_CREDIT`, `CCC_CREDIT`) và `unit = times` cho 2 chỉ tiêu vòng quay `CREDIT`.
+- **Bảo toàn khóa duy nhất & tách phương pháp:** Không dùng lại cùng một mã `metric` cho cả hai phương pháp proxy và `CREDIT` (khóa duy nhất là `company_id + year + metric`). Luôn ghi rõ phương pháp (`proxy` hoặc `credit`), quy ước `days = 365`, và nguồn BCTC/thuyết minh trong cột `source` hoặc metadata liên kết.
+- **Trạng thái độc lập với benchmark:** Khi chỉ tiêu tính được hợp lệ nhưng chưa có benchmark, giữ nguyên `value` và `status = ok`, để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và ghi rõ `peer_count = 0` kèm lý do vào cột `warning`.
+
+---
+
+## 10. Tài liệu tham khảo và liên kết trong Skill
+
+- **Phân tích dữ liệu TCDN W7+8+9** (Học viện Ngân hàng — Bộ môn Công nghệ Tài chính): trang PDF 26 (Data Quality Checklist), trang PDF 29 (Growth ≠ Quality of Growth), trang PDF 34 (vốn lưu động, công thức `DSO`/`DIO`/`DPO`/`CCC` và quy ước `365` ngày), trang PDF 43 (Benchmarking), trang PDF 45 (cầu nối vốn lưu động sang `CFO` – case HBC), trang PDF 69 (đọc chu kỳ tiền mặt – case HABECO).
+- **FinTech AI Session 1** (Workshop *Phân tích dữ liệu với AI trong FinTech*, Dr. Tuan Truong): trang PDF 20 (chu kỳ chuyển đổi tiền mặt `CCC` và phân tích vốn lưu động Lumen Electronics), trang PDF 22 (bức tranh tài chính Lumen 2024–2025), trang PDF 51 (quy tắc tính KPI `DSO`, `DIO`, `DPO`, `CCC`).
+- **Example Session1** (*Financial Data Analysis Blueprint — Lumen Electronics*): Mục 1.1 (biến động `DSO`, `DIO`, `DPO`, `CCC` 2024–2025), Mục 4 (KPI Plan vốn lưu động), Mục 6 (Phát hiện 2 về kéo dài `CCC` và đóng góp của từng thành phần), Mục 8 (phân tích kịch bản rút ngắn `DSO`).
+- [data_dictionary.md](data_dictionary.md): Mục 4–5 (biến KQKD và BCĐKT đầu/cuối kỳ), Mục 9.2 (schema `Ratio_Results` & `Industry_Benchmark`), Mục 10 (quy tắc số dư bình quân và khoản mục thay thế proxy/`CREDIT`).
+- [financial_formulas.md](financial_formulas.md): Mục A.1 (biến bình quân và `days = 365`), Mục A.2 (bộ dữ liệu giả định), Mục B.7 (9 công thức vốn lưu động và chu kỳ tiền mặt), Mục C (so sánh trung vị), Mục D.4 (kiểm tra liên kết `365 / vòng quay`).
+- Tài liệu liên kết trong `references/`: [efficiency_ratios.md](efficiency_ratios.md), [liquidity_ratios.md](liquidity_ratios.md), [cash_flow_analysis.md](cash_flow_analysis.md), [industry_benchmark.md](industry_benchmark.md).
