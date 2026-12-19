@@ -49,7 +49,9 @@ Tên biến và cách lưu theo [data_dictionary.md](data_dictionary.md). Mẫu 
 
 Ưu tiên BCTC hợp nhất năm đã kiểm toán. Nếu phải sử dụng báo cáo riêng lẻ, lưu phạm vi, lý do, tình trạng kiểm toán và nguồn. Giữ nguyên phạm vi và ngày khóa sổ giữa các khoản mục. Sử dụng VCSH toàn doanh nghiệp cho các chỉ tiêu chuẩn và số dư cuối kỳ cho các chỉ tiêu cơ cấu vốn. EBIT, lãi vay và EBITDA lấy theo cả kỳ. Tách riêng kỳ bất thường khỏi chuỗi benchmark năm đủ 12 tháng nếu chưa có cơ sở chuẩn hóa.
 
-Quy đổi cùng tiền tệ và nhân hệ số `unit` đúng một lần. Lưu số liệu chưa làm tròn. Trình bày `ratio` dưới dạng phần trăm, `times` bằng số lần và `money` theo đơn vị tiền đã khai báo, chẳng hạn triệu VND. Lưu nguồn, phương pháp dẫn xuất và thông tin điều chỉnh số liệu, nếu có.
+Chuẩn hóa các đầu vào tiền tệ về VND trước khi tính. Nhân hệ số `unit` của dữ liệu nguồn đúng một lần. Nếu nguồn dùng đồng tiền khác, quy đổi theo tỷ giá có căn cứ và lưu nguồn, ngày, phương pháp quy đổi theo [Data Dictionary](data_dictionary.md).
+
+Python và Excel dùng cùng một đơn vị lưu cố định là **VND** cho `net_debt` và các thống kê so sánh của chỉ tiêu này. Giữ giá trị chưa làm tròn. Báo cáo nhóm trình bày nợ vay ròng theo **triệu VND**, lấy giá trị lưu chia cho `1000000`. Trình bày `ratio` dưới dạng phần trăm và `times` bằng số lần. Quy ước ghi đơn vị và hệ số quy đổi trong đầu ra nằm ở mục 9.
 
 ## 4. Định nghĩa, ví dụ và cách đọc từng chỉ tiêu
 
@@ -102,10 +104,10 @@ Năm 2025, đơn vị tỷ VND. Dữ liệu lấy theo bộ giả định trong 
 | `debt_to_assets` | 500 / 1.600 | 0.3125 | 31,25% |
 | `debt_to_equity` | 500 / 650 | 10/13 | 0,77 lần |
 | `interest_coverage` | 175 / 25 | 7 | 7,00 lần |
-| `net_debt` | 500 − 150 | 350 (tỷ VND) | 350 tỷ VND |
+| `net_debt` | 500 − 150 (tỷ VND) | 350000000000 VND | 350.000 triệu VND |
 | `net_debt_to_ebitda` | 350 / 225 | 14/9 | 1,56 lần |
 
-Lưu các phân số dưới dạng số theo độ chính xác của Excel hoặc Python. Nếu đơn vị tiền chuẩn của đầu ra là triệu VND, lưu nợ vay ròng là `350000`. Nếu đơn vị chuẩn là VND, lưu `350000000000`. Tách `SIM_SOLV_FULL` khỏi dữ liệu so sánh của doanh nghiệp thật.
+Lưu các phân số dưới dạng số theo độ chính xác của Excel hoặc Python. Trong ví dụ, 500 tỷ trừ 150 tỷ cho giá trị lưu `350000000000` VND. Báo cáo nhóm trình bày 350.000 triệu VND sau khi chia cho `1000000`. Tách `SIM_SOLV_FULL` khỏi dữ liệu so sánh của doanh nghiệp thật.
 
 ### 5.3. Kiểm tra liên kết
 
@@ -138,7 +140,7 @@ Dùng biến động giá cước, nhiên liệu, tiến độ đầu tư tàu v
 
 ## 7. So sánh trung vị và tứ phân vị
 
-1. Lập tập so sánh riêng theo mã chỉ tiêu, năm, phạm vi BCTC, kỳ đủ năm, chính sách nợ thuê và định nghĩa nợ vay, EBIT, EBITDA. Chuẩn hóa đơn vị tiền khi so `net_debt`.
+1. Lập tập so sánh riêng theo mã chỉ tiêu, năm, phạm vi BCTC, kỳ đủ năm, chính sách nợ thuê và định nghĩa nợ vay, EBIT, EBITDA. Dùng VND để tính benchmark cho `net_debt`.
 2. Chỉ dùng giá trị hữu hạn, `status = ok` và dữ liệu thực. Giữ giá trị âm hợp lệ của `interest_coverage`, `net_debt` và `net_debt_to_ebitda`.
 3. Tính trung vị và Q1/Q3 từ giá trị chưa làm tròn. Excel dùng `MEDIAN`, `QUARTILE.INC(..., 1)` và `QUARTILE.INC(..., 3)`. Pandas dùng `median()` và `quantile(..., interpolation="linear")`.
 4. Lưu `peer_set_id`, danh sách doanh nghiệp, `peer_count` hợp lệ và thông tin doanh nghiệp mục tiêu có được tính trong mẫu. Với GMD, VSC, TMS, PVT và HAH, dùng tên **trung vị mẫu so sánh**. Chỉ sử dụng trung vị toàn ngành khi đã xác minh phân ngành ICB L3 và có tập niêm yết đủ đại diện.
@@ -154,7 +156,9 @@ Dùng biến động giá cước, nhiên liệu, tiến độ đầu tư tàu v
 | PVT | 1,10 |
 | HAH | 1,25 |
 
-Dãy đã sắp xếp là 0,60 → 0,70 → 0,85 → 1,10 → 1,25. Tính cả TMS trong mẫu (`peer_count = 5)), kết quả **Q1 = 0,70 lần**, **trung vị = 0,85 lần** và **Q3 = 1,10 lần**. TMS thấp hơn trung vị `0,70 − 0,85 = −0,15` lần. Để đánh giá TMS có khả năng trả nợ tốt hơn hay không, cần xem kỳ hạn nợ, CFO, mức lãi vay và khác biệt giữa mô hình giao nhận với sở hữu tàu hoặc hạ tầng cảng.
+Dãy đã sắp xếp là 0,60 → 0,70 → 0,85 → 1,10 → 1,25. Tính cả TMS trong mẫu (`peer_count = 5`), kết quả **Q1 = 0,70 lần**, **trung vị = 0,85 lần** và **Q3 = 1,10 lần**.
+
+TMS thấp hơn trung vị mẫu 0,15 lần (`gap = 0,70 − 0,85 = −0,15`). Để đánh giá TMS có khả năng trả nợ tốt hơn hay không, cần xem kỳ hạn nợ, CFO, mức lãi vay và khác biệt giữa mô hình giao nhận với sở hữu tàu hoặc hạ tầng cảng.
 
 ## 8. Xử lý ngoại lệ và ca kiểm thử
 
@@ -179,17 +183,23 @@ Kiểm tra các đẳng thức tại mục 5.3 trên số chưa làm tròn, có 
 
 ### 8.3. Các ca kiểm thử bắt buộc
 
-Ca 2–8 dùng dữ liệu `SIM_SOLV_FULL` của Ca 1 làm nền và chỉ đổi trường được nêu. Khi đổi VCSH, điều chỉnh tổng nợ phải trả để giữ BCĐKT cân đối.
+Ca 2–8 dùng `SIM_SOLV_FULL` của Ca 1 làm nền. Khi đổi VCSH, điều chỉnh tổng nợ phải trả để giữ BCĐKT cân đối. Khi đổi một đầu vào, tính lại mọi biến dẫn xuất và chỉ tiêu phụ thuộc. Các khoản tiền trong cột dữ liệu minh họa dùng tỷ VND và được quy đổi về VND khi lưu kết quả.
+
+- **Ca dùng số công bố trực tiếp.** Ghi rõ nguồn và phương pháp xác định trong `source` cho từng giá trị sử dụng. Với ca mô phỏng, ghi nguồn là bộ công bố giả định `SIM_SOLV_FULL` và nêu khoản mục nào được cấp trực tiếp.
+- **Ca dùng số dẫn xuất.** Để trống trường EBIT hoặc EBITDA công bố tương ứng để kiểm tra nhánh tính từ đầu vào. Tính lại EBIT bằng lợi nhuận trước thuế cộng chi phí lãi vay và EBITDA bằng EBIT cộng khấu hao, phân bổ. Ví dụ, khi EBIT là −25 và khấu hao là 50, EBITDA dẫn xuất là 25. Dùng 25 để tính lại `net_debt_to_ebitda`.
 
 | Ca | Dữ liệu hoặc điều kiện kiểm thử | Kết quả kỳ vọng |
 |---|---|---|
 | 1 | `SIM_SOLV_FULL` đủ dữ liệu | Bảy kết quả ở mục 5.2 đều có `status = ok`. |
 | 2 | `equity_end = 0`, `total_liabilities = 1600` | `liabilities_to_equity` và `debt_to_equity` là `N/A` với `zero_denominator`. `liabilities_to_assets = 1`. Các chỉ tiêu còn lại vẫn tính theo đầu vào mới. |
 | 3 | `equity_end = -50`, `total_liabilities = 1650` | Hai chỉ tiêu chia VCSH là `N/A` với `invalid_denominator`. `liabilities_to_assets = 1.03125` (103,125%) vẫn phản ánh BCĐKT có VCSH âm. |
-| 4 | `interest_expense = 0`, EBIT công bố có nguồn hợp lệ | `interest_coverage` là `N/A` với `zero_denominator`. Các chỉ tiêu đủ dữ liệu độc lập vẫn tính. |
-| 5a / 5b | Thử riêng EBITDA công bố bằng `0` và `-100` | `net_debt_to_ebitda` là `N/A`, lần lượt với `zero_denominator` và `invalid_denominator`. Nợ vay ròng vẫn là 350 tỷ VND. |
-| 6 | `total_debt = 100`, `cash = 150` | `net_debt = -50` tỷ VND và `net_debt_to_ebitda = -2/9` lần (xấp xỉ −0,22 lần). Cả hai có `status = ok`, ghi chú vị thế tiền ròng. |
-| 7 | EBIT công bố `-25`, `interest_expense = 25` | `interest_coverage = -1` lần với `status = ok`. Nếu kiểm tra luồng dẫn xuất, dùng `profit_before_tax = -50` và `depreciation_amortization = 50`, khi đó EBIT là −25 và EBITDA là 25. |
+| 4a | **Công bố trực tiếp.** `interest_expense = 0`. EBIT và EBITDA công bố giả định lần lượt là 175 và 225. | `interest_coverage` là `N/A` với `zero_denominator`. `net_debt_to_ebitda = 350 / 225 = 14/9` lần. |
+| 4b | **Dẫn xuất.** `interest_expense = 0`, `profit_before_tax = 150`, `depreciation_amortization = 50`. Để trống EBIT và EBITDA công bố. | EBIT = 150, EBITDA = 200. `interest_coverage` là `N/A` với `zero_denominator`. `net_debt_to_ebitda = 350 / 200 = 1,75` lần. |
+| 5a / 5b | **Công bố trực tiếp.** Thử riêng EBITDA công bố giả định bằng `0` và `-100`. | `net_debt_to_ebitda` là `N/A` với mã lần lượt là `zero_denominator` và `invalid_denominator`. Nợ vay ròng lưu `350000000000` VND. |
+| 5c / 5d | **Dẫn xuất.** Để trống EBIT và EBITDA công bố. Thử `profit_before_tax` lần lượt bằng `-75` và `-175`, với lãi vay 25 và khấu hao, phân bổ 50. | EBIT lần lượt là −50 và −150. EBITDA lần lượt là 0 và −100. `net_debt_to_ebitda` là `N/A` với mã lần lượt là `zero_denominator` và `invalid_denominator`. `interest_coverage` lần lượt là −2 và −6 lần. |
+| 6 | `total_debt = 100`, `cash = 150` | `net_debt` lưu `-50000000000` VND, hiển thị −50.000 triệu VND. `net_debt_to_ebitda = -2/9` lần (xấp xỉ −0,22 lần). Cả hai có `status = ok`, ghi chú vị thế tiền ròng. |
+| 7a | **Công bố trực tiếp.** EBIT và EBITDA công bố giả định lần lượt là `-25` và `25`, với `interest_expense = 25`. | `interest_coverage = -1` lần và `net_debt_to_ebitda = 350 / 25 = 14` lần. Cả hai có `status = ok`. |
+| 7b | **Dẫn xuất.** Để trống EBIT và EBITDA công bố. Dùng `profit_before_tax = -50`, lãi vay 25 và khấu hao, phân bổ 50. | EBIT = −50 + 25 = −25 và EBITDA = −25 + 50 = 25. `interest_coverage = -1` lần và `net_debt_to_ebitda = 14` lần, đều có `status = ok`. |
 | 8 | Thiếu `cash` | `net_debt` và `net_debt_to_ebitda` là `N/A` với `missing_input`. Năm chỉ tiêu độc lập với tiền vẫn tính. |
 | 9 | Thiếu `total_debt`, có `short_term_debt = 200` và `long_term_debt = 300` đã xác minh cùng phạm vi và không trùng | Dẫn xuất `total_debt = 500`. Các chỉ tiêu phụ thuộc khớp Ca 1. Bỏ một thành phần trong biến thể thứ hai thì các chỉ tiêu phụ thuộc `total_debt` là `N/A` với `missing_input`. |
 | 10 | Không có dữ liệu benchmark hợp lệ, hoặc tập so sánh có BCTC khác phạm vi hay định nghĩa nợ khác nhau | Giữ giá trị chỉ tiêu hợp lệ. Tách quan sát khác phạm vi hay định nghĩa. Nếu không còn quan sát hợp lệ, ghi `peer_count = 0`, giữ `status = ok`, để trống trung vị, Q1, Q3 và `gap`, kèm cảnh báo. |
@@ -202,14 +212,16 @@ Khi triển khai các ca này trong bộ kiểm thử, thêm dữ liệu `SIM_SO
 
 Giữ một dòng cho mỗi khóa `company_id + year + metric`. Dùng thứ tự trường theo mẫu Excel: `company_id`, `year`, `industry_icb_l3`, `metric`, `value`, `unit`, `industry_median`, `industry_q1`, `industry_q3`, `peer_count`, `peer_set_id`, `gap`, `status`, `warning`, `source`.
 
-Ví dụ dưới đây trích bốn dòng cho `SIM_SOLV_FULL` năm 2025, với đơn vị tiền chuẩn là triệu VND. Các giá trị lưu được giữ ở độ chính xác máy. Giá trị lặp trong ví dụ hiển thị đến 16 chữ số thập phân.
+Với `net_debt`, `unit = money` là mã loại đơn vị trong `Ratio_Results`. Ghi thông tin tiền tệ và quy đổi trong trường `source` của dòng đầu ra hoặc trong bản ghi nguồn mà trường này tham chiếu. Ghi rõ `currency = VND`, `storage_unit = VND`, `vnd_per_storage_unit = 1`, `display_unit = triệu VND` và `vnd_per_display_unit = 1000000`. Áp dụng cùng hệ số cho trung vị, Q1, Q3 và `gap` của chỉ tiêu này khi trình bày báo cáo.
+
+Ví dụ dưới đây trích bốn dòng cho `SIM_SOLV_FULL` năm 2025. `value` của nợ vay ròng trong đầu ra được lưu bằng VND.
 
 | company_id | year | metric | value | unit | status |
 |---|---:|---|---:|---|---|
 | SIM_SOLV_FULL | 2025 | liabilities_to_assets | 0.59375 | ratio | ok |
 | SIM_SOLV_FULL | 2025 | debt_to_equity | 0.7692307692307692 | times | ok |
 | SIM_SOLV_FULL | 2025 | interest_coverage | 7 | times | ok |
-| SIM_SOLV_FULL | 2025 | net_debt | 350000 | money | ok |
+| SIM_SOLV_FULL | 2025 | net_debt | 350000000000 | money | ok |
 
 Với ví dụ mô phỏng, để trống các trường thống kê so sánh, ghi `peer_count = 0`, ghi cảnh báo dữ liệu mô phỏng và nguồn ví dụ. Với dữ liệu thực, ghi dòng hoặc trang BCTC, định nghĩa nợ chịu lãi, chính sách nợ thuê, phương pháp EBIT/EBITDA và đơn vị tiền theo từng kết quả hoặc bản ghi nguồn liên kết. Khi `value` không tính được, để trống ô và điền `status`, `warning`.
 
