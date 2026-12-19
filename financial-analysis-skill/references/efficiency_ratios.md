@@ -2,7 +2,7 @@
 
 **Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
 **Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
-**Phiên bản:** 1.0  
+**Phiên bản:** 1.1  
 **Vai trò trong Skill:** [financial_formulas.md](financial_formulas.md) quy định công thức tính toán chuẩn; tài liệu này hướng dẫn Skill sử dụng kết quả 5 chỉ tiêu hiệu quả hoạt động để đánh giá năng lực khai thác tài sản, quản trị tồn kho và luân chuyển công nợ, đối chiếu với mẫu so sánh cùng ngành và đưa ra nhận định tài chính có căn cứ dữ liệu.
 
 > **Lưu ý về dữ liệu:** Tài liệu này chỉ quy định phương pháp, công thức, khung diễn giải và kiểm thử bằng số liệu giả định/mô phỏng. Các ví dụ số học dưới đây **không phải** số liệu thực tế của `GMD`, `VSC`, `TMS`, `PVT` hoặc `HAH` và không được gộp vào mẫu ngành thật.
@@ -79,7 +79,7 @@ Toàn bộ tên biến tuân thủ [data_dictionary.md](data_dictionary.md) (ch�
 - **Đơn vị:** `times` (lần).
 - **Ví dụ giả định:** `1.200 / 1.500 = 0,80` lần.
 - **Phương pháp diễn giải & đặc thù ngành:** `ATO` tăng có thể do doanh thu tăng nhanh hơn tài sản hoặc quy mô tài sản giảm; không tự kết luận hiệu suất vận hành cải thiện nếu chưa kiểm chứng. Trong ngành vận tải và cảng biển, việc đầu tư thêm tàu, bến cảng hoặc kho bãi làm mẫu số (`avg_assets`) tăng ngay trong kỳ xây dựng cơ bản trước khi phát sinh đủ doanh thu. Cần kiểm tra tiến độ chạy thử dự án, sản lượng TEU/tấn thông qua, giá cước và liên kết với mô hình DuPont (`ROA = ROS × ATO`; `ROE = ROS × ATO × EM`).
-- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu `avg_assets > 0` và đủ cả `assets_begin`, `assets_end`. `revenue = 0` cho kết quả `0` khi dữ liệu đã được xác nhận hợp lệ. Xử lý doanh thu hoặc số dư bất thường theo mục 8.1.
+- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu `avg_assets > 0`, đủ cả `assets_begin` và `assets_end`; kiểm tra ngoại lệ nếu `revenue < 0`.
 
 #### 2) `fixed_asset_turnover` — Vòng quay TSCĐ hữu hình
 - **Định nghĩa:** Đo lường lượng doanh thu thuần tạo ra trên mỗi đồng giá trị ghi sổ thuần bình quân của tài sản cố định hữu hình.
@@ -87,7 +87,7 @@ Toàn bộ tên biến tuân thủ [data_dictionary.md](data_dictionary.md) (ch�
 - **Đơn vị:** `times` (lần).
 - **Ví dụ giả định:** `1.200 / 900 = 1,333333...` (hiển thị `1,33` lần).
 - **Phương pháp diễn giải & đặc thù ngành:** Cần kiểm tra tuổi đội tàu, chính sách khấu hao, thanh lý tàu cũ, tỷ trọng thuê tàu/thiết bị ngoài và tiến độ mở rộng cảng. Chỉ tiêu cao do đội tàu/thiết bị đã khấu hao gần hết hoặc do mô hình thuê ngoài nhiều không đồng nghĩa hiệu quả vận hành thực chất cao hơn. Không so sánh máy móc doanh nghiệp sở hữu nhiều hạ tầng cảng/tàu (`GMD`, `VSC`, `PVT`, `HAH`) với doanh nghiệp giao nhận ít tài sản cố định (`TMS`).
-- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu `avg_net_ppe > 0` và dùng giá trị ghi sổ thuần của TSCĐ hữu hình. `revenue = 0` cho kết quả `0` khi dữ liệu đã được xác nhận hợp lệ. Xử lý doanh thu hoặc số dư bất thường theo mục 8.1.
+- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu `avg_net_ppe > 0`; không dùng tổng tài sản dài hạn hoặc nguyên giá TSCĐ thay cho giá trị thuần (`net_ppe`).
 
 #### 3) `inventory_turnover` — Vòng quay hàng tồn kho
 - **Định nghĩa:** Đo lường số vòng luân chuyển của hàng tồn kho bình quân thông qua giá vốn hàng bán trong kỳ.
@@ -186,8 +186,8 @@ Sử dụng thống nhất bộ số liệu giả định từ [financial_formul
 
 ### 7.2. Quy trình 5 bước so sánh trung vị và tính tứ phân vị
 
-1. **Chuẩn hóa điều kiện:** Tính riêng từng chỉ tiêu, từng năm trên các doanh nghiệp có cùng định nghĩa biến, cùng kỳ báo cáo đủ năm, cùng phạm vi BCTC, cùng phương pháp và cùng đơn vị chuẩn. Tách các biến thể theo doanh thu bán chịu hoặc mua chịu khỏi tập so sánh dùng số liệu đại diện.
-2. **Lọc quan sát hợp lệ:** Chỉ đưa vào tập tính trung vị các giá trị hữu hạn có `status = ok` từ dữ liệu thực. Loại toàn bộ giá trị `N/A` và các mã có dữ liệu mô phỏng như `SIM_EFF_FULL`, `SIM_A`. Giữ số 0 đã xác nhận hợp lệ theo mục 8.1.
+1. **Chuẩn hóa điều kiện:** Tính riêng từng chỉ tiêu, từng năm trên các doanh nghiệp có cùng định nghĩa biến, cùng kỳ báo cáo đủ năm, cùng phạm vi BCTC, cùng phương pháp proxy và cùng đơn vị chuẩn.
+2. **Lọc quan sát hợp lệ:** Chỉ đưa vào tập tính trung vị các giá trị hữu hạn có `status = ok`. Loại bỏ toàn bộ giá trị `N/A`, `missing_input`, `zero_denominator`, `invalid_denominator`, `not_applicable`, `not_comparable` và dữ liệu mô phỏng (`SIM_EFF_FULL`, `SIM_A`). Tuyệt đối **không** thay `N/A` bằng `0`.
 3. **Tính thống kê phân vị trên số liệu chưa làm tròn:**
 
 | Công cụ | Phương pháp tính `industry_median`, `industry_q1`, `industry_q3` |
@@ -200,19 +200,26 @@ Sử dụng thống nhất bộ số liệu giả định từ [financial_formul
 
 ### 7.3. Ví dụ minh họa giả định so sánh trung vị
 
-Ví dụ ATO năm 2025 sử dụng năm quan sát giả định, bao gồm TMS trong mẫu (`peer_count = 5`).
+> **Lưu ý:** Toàn bộ số liệu dưới đây là **số liệu giả định** dùng để minh họa cách tính `Q1`, `Trung vị`, `Q3` và `gap` cho nhóm 5 doanh nghiệp, **không phải** số liệu thực tế.
 
-| Doanh nghiệp | ATO giả định (lần) |
-|---|---:|
-| GMD | 0,70 |
-| VSC | 0,60 |
-| TMS | 1,20 |
-| PVT | 0,80 |
-| HAH | 1,00 |
+Giả sử chỉ tiêu **`ATO` năm 2025** (đơn vị: `lần`) của 5 doanh nghiệp trong mẫu so sánh lần lượt là:
 
-Sắp xếp tăng dần được `0,60 → 0,70 → 0,80 → 1,00 → 1,20`. Theo `QUARTILE.INC` hoặc nội suy tuyến tính của Pandas, **Q1 = 0,70 lần**, **trung vị mẫu = 0,80 lần** và **Q3 = 1,00 lần**.
+| Doanh nghiệp | `ATO` giả định (lần) | So với trung vị mẫu so sánh (`gap`) |
+|---|---:|---:|
+| `GMD` | `0,70` | `-0,10` lần |
+| `VSC` | `0,60` | `-0,20` lần |
+| `TMS` | `1,20` | `+0,40` lần |
+| `PVT` | `0,80` | `0,00` lần |
+| `HAH` | `1,00` | `+0,20` lần |
 
-TMS giả định cao hơn trung vị mẫu `1,20 − 0,80 = 0,40` lần. HAH giả định cao hơn trung vị `1,00 − 0,80 = 0,20` lần. Khi diễn giải vị thế của TMS, cần kiểm tra mô hình giao nhận, mức độ thuê ngoài và mức độ thâm dụng tài sản trước khi kết luận về hiệu quả hoạt động. Các giá trị trên chỉ dùng để minh họa cách tính.
+Sắp xếp theo thứ tự tăng dần: `0,60` (`VSC`), `0,70` (`GMD`), `0,80` (`PVT`), `1,00` (`HAH`), `1,20` (`TMS`).
+
+- **Tứ phân vị 1 (`Q1`):** `0,70` lần
+- **Trung vị mẫu so sánh (`industry_median`):** `0,80` lần
+- **Tứ phân vị 3 (`Q3`):** `1,00` lần
+- **Số doanh nghiệp hợp lệ (`peer_count`):** `5`
+
+**Cách diễn giải mẫu:** `TMS` giả định đạt `ATO = 1,20` lần, cao hơn trung vị mẫu so sánh `0,40` lần (`gap = 1,20 - 0,80 = +0,40` lần). Tuy nhiên, cần xem xét sự khác biệt về mô hình kinh doanh và mức độ thâm dụng tài sản (doanh nghiệp giao nhận logistics ít TSCĐ so với doanh nghiệp sở hữu hạ tầng cảng biển và đội tàu) trước khi kết luận `TMS` hoạt động hiệu quả hơn.
 
 ---
 
@@ -220,22 +227,18 @@ TMS giả định cao hơn trung vị mẫu `1,20 − 0,80 = 0,40` lần. HAH gi
 
 ### 8.1. Bảng xử lý các trường hợp biên
 
-Áp dụng theo thứ tự từ trên xuống cho từng chỉ tiêu. Xác định phạm vi áp dụng từ BCTC và thuyết minh. Với chỉ tiêu áp dụng, kiểm tra thiếu biến bắt buộc trước các phép kiểm tra số học. Khi nhiều điều kiện cùng xảy ra, dùng mã của điều kiện gặp trước và ghi rõ vấn đề phát hiện được. Mỗi kết quả `N/A` để trống `value` và ghi lý do ở `warning`.
-
 | Tình huống ngoại lệ | Quy tắc xử lý đầu ra | Mã `status` chuẩn | Ghi chú / Cảnh báo (`warning`) |
 |---|---|---|---|
-| Có căn cứ xác nhận mô hình hoạt động không phát sinh hàng tồn kho | `inventory_turnover` là `N/A` | `not_applicable` | Hai số dư bằng 0 tự chúng chưa đủ để xác nhận chỉ tiêu không áp dụng. |
-| Thiếu tử số hoặc thiếu số dư đầu kỳ/cuối kỳ cần cho phép tính | Chỉ tiêu phụ thuộc là `N/A`. Các chỉ tiêu khác vẫn tính nếu đủ dữ liệu. | `missing_input` | Ghi rõ tên trường thiếu. Số cuối kỳ chỉ là một thành phần của số dư bình quân. |
-| Đầu vào trong cùng phép tính khác phạm vi BCTC, kỳ kế toán hoặc đơn vị và chưa thể chuẩn hóa | Chỉ tiêu bị ảnh hưởng là `N/A` | `not_comparable` | Nếu từng chỉ tiêu đã tính hợp lệ trên phạm vi riêng, giữ kết quả và tách tập benchmark theo phạm vi, kỳ hoặc phương pháp. |
-| Đầu vào không hữu hạn hoặc sai định dạng | Chỉ tiêu phụ thuộc là `N/A` | `invalid_input` | Ghi rõ trường và đối chiếu với BCTC hoặc tệp nhập. Ô trống được xử lý theo `missing_input`. |
-| Mẫu số bình quân bằng `0` khi chỉ tiêu vẫn áp dụng | Chỉ tiêu phụ thuộc là `N/A` | `zero_denominator` | Ví dụ tồn kho đầu và cuối kỳ đều bằng 0 trong mô hình có theo dõi tồn kho. |
-| Mẫu số bình quân âm (`avg_* < 0`) | Chỉ tiêu phụ thuộc là `N/A` | `invalid_denominator` | Đối chiếu số dư đầu kỳ, cuối kỳ và quy ước dấu của nguồn. |
-| Mẫu số bình quân dương, nhưng một số dư đầu kỳ hoặc cuối kỳ âm bất thường | Chỉ tiêu phụ thuộc là `N/A` | `invalid_input` | Ghi rõ số dư bất thường và kiểm tra dấu, cách phân loại hoặc số liệu điều chỉnh. |
-| `revenue < 0` hoặc `cogs < 0` đối với chỉ tiêu sử dụng khoản mục tương ứng | Chỉ tiêu phụ thuộc là `N/A` | `invalid_input` | Giữ nguyên dữ liệu gốc và xác minh khoản hoàn nhập, giảm trừ hoặc cách nhập dấu. |
-| `cogs = 0` khi tính `inventory_turnover` hoặc `payables_turnover`, hoặc `revenue = 0` khi tính `receivables_turnover` | Chỉ tiêu tương ứng là `N/A` | `invalid_input` | Tử số của ba chỉ tiêu này phải lớn hơn 0. |
-| `revenue = 0` khi tính `ATO` hoặc `fixed_asset_turnover`, với mẫu số hợp lệ | Trả về `0` nếu đã xác nhận doanh thu bằng 0 hợp lệ. Nếu chưa xác nhận hoặc số liệu bất thường, trả về `N/A`. | `ok` nếu hợp lệ, `invalid_input` nếu chưa xác minh hoặc bất thường | Kiểm tra BCTC và thuyết minh, ghi rõ căn cứ khi báo vòng quay bằng 0. |
-
-Khi chỉ tiêu tính được nhưng thiếu quan sát so sánh hợp lệ, giữ `value` và `status = ok`. Ghi `peer_count` theo số quan sát đủ điều kiện (bằng `0` nếu không có), để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và nêu lý do trong `warning`.
+| Mẫu số bình quân bằng `0` (`avg_assets = 0`, `avg_net_ppe = 0`...) | Trả về `N/A` (để trống `value`) | `zero_denominator` | Không gán `0` cho chỉ tiêu vòng quay. |
+| Mẫu số bình quân âm (`avg_* < 0`) | Trả về `N/A` | `invalid_denominator` | Số dư tài sản/công nợ bình quân âm là bất thường; cần kiểm tra lại BCTC nguồn. |
+| Thiếu số dư đầu kỳ hoặc cuối kỳ (ví dụ thiếu số cuối năm 2020 khi tính cho 2021) | Chỉ tiêu phụ thuộc trả về `N/A`; các chỉ tiêu đủ hai mốc số dư vẫn tính bình thường | `missing_input` | Tuyệt đối không lấy số cuối kỳ thay cho số dư bình quân. |
+| Doanh nghiệp dịch vụ thuần không có tồn kho (`inventory_begin = 0` và `inventory_end = 0` hợp lệ) | `inventory_turnover` trả về `N/A` | `not_applicable` | Phân biệt rõ mô hình không phát sinh tồn kho (`not_applicable`) với thiếu dữ liệu (`missing_input`). |
+| Doanh thu bằng `0` (`revenue = 0`) khi tính `ATO` hoặc `fixed_asset_turnover` | Có thể bằng `0.00` nếu dữ liệu được xác nhận hợp lệ | `ok` (kèm cảnh báo) | Xác nhận trên thuyết minh doanh nghiệp không có doanh thu phát sinh hợp lệ (ví dụ giai đoạn chưa vận hành thương mại). |
+| Giá vốn bằng `0` (`cogs = 0`) khi tính `inventory_turnover` hoặc `payables_turnover` | Trả về `N/A` (để trống `value`) | `invalid_input` *(hoặc theo mã nhóm thống nhất)* | Không dùng `zero_denominator` vì tử số không phải mẫu số; cần kiểm tra lại phân loại chi phí giá vốn. |
+| Doanh thu bằng `0` (`revenue = 0`) khi tính `receivables_turnover` | Trả về `N/A` (để trống `value`) | `invalid_input` *(hoặc theo mã nhóm thống nhất)* | Không dùng `zero_denominator` vì tử số không phải mẫu số; kiểm tra tính nhất quán giữa doanh thu và công nợ phải thu. |
+| Doanh thu hoặc giá vốn âm bất thường (`revenue < 0` hoặc `cogs < 0`) | Trả về `N/A` và cảnh báo kiểm tra dữ liệu | `invalid_input` *(hoặc theo mã nhóm thống nhất)* | Không sử dụng `zero_denominator`; kiểm tra lại dấu và BCTC nguồn. |
+| Khác phạm vi BCTC (`consolidated` vs `separate`), khác độ dài kỳ kế toán hoặc chưa quy đổi đơn vị | Không so sánh trực tiếp | `not_comparable` | Chuẩn hóa về cùng phạm vi, độ dài kỳ và đơn vị tiền tệ trước khi tính. |
+| Chỉ tiêu tính được hợp lệ nhưng thiếu dữ liệu nhóm so sánh | **Giữ nguyên `value` của chỉ tiêu**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` | Giữ `ok` cho bản thân chỉ tiêu | Ghi cảnh báo thiếu dữ liệu benchmark và `peer_count` vào cột `warning`. |
 
 ### 8.2. Kiểm tra chéo trên dữ liệu hợp lệ (`tests/test_ratios.py`)
 
@@ -246,25 +249,19 @@ Khi triển khai kiểm thử tự động trên dữ liệu hợp lệ (chưa l
 - `math.isclose(DIO * inventory_turnover, 365.0, rel_tol=1e-10)` (khi `inventory_turnover > 0`)
 - `math.isclose(DPO * payables_turnover, 365.0, rel_tol=1e-10)` (khi `payables_turnover > 0`)
 
-Đối chiếu DuPont khi các thành phần hợp lệ và cùng phạm vi BCTC. Đối chiếu DSO, DIO và DPO với vòng quay tương ứng khi kỳ đủ năm, dùng quy ước 365 ngày và cùng định nghĩa khoản mục và số dư bình quân.
-
 ### 8.3. Các ca kiểm thử bắt buộc
 
-Ca 2–5 dùng lại dữ liệu `SIM_EFF_FULL` của Ca 1 và chỉ đổi các trường nêu trong bảng.
+> **Nguyên tắc kiểm thử:** Với các ca **2–5**, lấy **Ca 1** (`SIM_EFF_FULL`) làm bộ dữ liệu nền và chỉ thay đổi đúng các biến cần kiểm tra để tránh phát sinh lỗi thiếu đầu vào ngoài dự kiến.
 
-| Ca | Tình huống và dữ liệu kiểm thử | Kết quả kỳ vọng |
-|---|---|---|
-| 1 | Đầy đủ dữ liệu `SIM_EFF_FULL` tại mục 5.1 | Cả năm chỉ tiêu có `status = ok`. Theo thứ tự ở mục 5.2, kết quả là `0,80`, `4/3`, `7,20`, `20/3` và `9,00` lần trước khi làm tròn. |
-| 2 | Bỏ `assets_begin` | `ATO` là `N/A` (`missing_input`). Bốn chỉ tiêu còn lại giữ kết quả của Ca 1. |
-| 3 | Đặt `inventory_begin = inventory_end = 0`, xác nhận chỉ tiêu vẫn áp dụng | `inventory_turnover` là `N/A` (`zero_denominator`). Khi có căn cứ xác nhận mô hình không phát sinh hàng tồn kho, dùng `not_applicable`. |
-| 4 | Đặt `payables_begin = payables_end = -80` | `payables_turnover` là `N/A` (`invalid_denominator`). Ghi cảnh báo phải trả bình quân âm. |
-| 5 | Bỏ `credit_sales` và `purchases` | Cả năm chỉ tiêu chính giữ kết quả của Ca 1. Hai biến thể bán chịu và mua chịu là `N/A` (`missing_input`) nếu được yêu cầu tính. |
-| 6 | Dùng hai bản ghi giống nhau về số liệu nhưng khác phạm vi BCTC, hoặc dùng hai phương pháp đại diện và bán/mua chịu | Từng kết quả hợp lệ vẫn được lưu. Các quan sát thuộc phạm vi hoặc phương pháp khác nhau được tách khi tính benchmark. |
-| 7 | Dùng Ca 1 nhưng tập benchmark không có quan sát hợp lệ | Giữ `value` và `status = ok`, ghi `peer_count = 0`, để trống trung vị, Q1, Q3 và `gap`, đồng thời ghi lý do trong `warning`. |
-
-Kiểm tra thêm ba biến thể từ Ca 1 để xác nhận quy tắc ở mục 8.1. Với `revenue = 0` đã xác minh, `ATO` và `fixed_asset_turnover` bằng `0`, còn `receivables_turnover` là `N/A`. Với `cogs = 0`, cả `inventory_turnover` và `payables_turnover` là `N/A`. Thử riêng doanh thu âm, giá vốn âm và `assets_begin = -100` trong khi `assets_end = 1600`. Các chỉ tiêu phụ thuộc trong những tình huống bất thường này trả về `N/A` với `invalid_input` dù mẫu số có thể dương.
-
-Khi triển khai kiểm thử tự động, thêm `SIM_EFF_FULL` vào `tests/sample_data.xlsx`, kết quả kỳ vọng vào `tests/expected_results.xlsx` và các phép kiểm tra vào `tests/test_ratios.py`. Giữ dữ liệu kiểm thử `SIM_A` hiện có. Bảng này mô tả kết quả kỳ vọng của các ca kiểm thử.
+| Ca | Tình huống kiểm thử | Kết quả kỳ vọng |
+|---:|---|---|
+| 1 | Đầy đủ dữ liệu `SIM_EFF_FULL` | Cả 5 chỉ tiêu hợp lệ (`status = ok`) |
+| 2 | Thiếu `assets_begin` | `ATO = N/A`, `status = missing_input` |
+| 3 | Tồn kho bình quân bằng `0` (`avg_inventory = 0`), chỉ tiêu vẫn áp dụng | `inventory_turnover = N/A`, `status = zero_denominator` |
+| 4 | Phải trả bình quân âm (`avg_payables < 0`) | `payables_turnover = N/A`, `status = invalid_denominator` |
+| 5 | Thiếu doanh thu bán chịu (`credit_sales`) và mua chịu (`purchases`) | Cả 5 chỉ tiêu proxy vẫn tính bình thường |
+| 6 | Khác phạm vi BCTC hoặc phương pháp proxy | Không gộp benchmark (`status = not_comparable`) |
+| 7 | Thiếu dữ liệu benchmark | Giữ nguyên kết quả hợp lệ (`status = ok`), bổ sung cảnh báo thiếu dữ liệu nhóm so sánh |
 
 ---
 
