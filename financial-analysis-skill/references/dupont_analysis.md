@@ -26,7 +26,7 @@ Nhóm phân tích DuPont bổ sung đúng **2 mã chỉ tiêu mới** (mục B.8
 | `ROE_DUPONT` | ROE theo DuPont 3 yếu tố | `ROS * ATO * EM` | `ratio` | Mã mới — phân tách `ROE` theo 3 nhân tố chuẩn. |
 | `ROS` | Biên lợi nhuận ròng | `net_income / revenue` | `ratio` | Tái sử dụng từ [profitability_ratios.md](profitability_ratios.md). |
 | `ATO` | Vòng quay tổng tài sản | `revenue / avg_assets` | `times` | Tái sử dụng từ [efficiency_ratios.md](efficiency_ratios.md). |
-| `ROA` | Sinh lời trên tài sản | `ROS * ATO` (đối chiếu `net_income / avg_assets`) | `ratio` | Tái sử dụng — phản ánh hiệu quả hoạt động trước đòn bẩy. |
+| `ROA` | Sinh lời trên tài sản | `net_income / avg_assets` (đối chiếu `ROS * ATO` khi hợp lệ) | `ratio` | Tái sử dụng — độc lập với lỗi của DuPont; không để lỗi `ROS`/`ROE_DUPONT` làm mất `ROA` hợp lệ. |
 | `ROE` | Sinh lời trên VCSH (trực tiếp) | `net_income / avg_equity` | `ratio` | Tái sử dụng — chỉ tiêu gốc để kiểm tra chéo với `ROE_DUPONT`. |
 
 ### Sơ đồ phân rã DuPont 3 yếu tố
@@ -89,7 +89,7 @@ Năm 2025, đơn vị **tỷ VND**. Số liệu lấy thống nhất theo bộ g
 | `ROS` | `120 / 1200` | `0.10` | `ratio` | `10,00%` |
 | `ATO` | `1200 / 1500` | `0.80` | `times` | `0,80` lần |
 | `EM` | `1500 / 600` | `2.50` | `times` | `2,50` lần |
-| `ROA` | `0.10 × 0.80` (hoặc `120 / 1500`) | `0.08` | `ratio` | `8,00%` |
+| `ROA` | `120 / 1500` (đối chiếu `0.10 × 0.80`) | `0.08` | `ratio` | `8,00%` |
 | `ROE_DUPONT` | `0.10 × 0.80 × 2.50` | `0.20` | `ratio` | `20,00%` |
 | `ROE` (trực tiếp) | `120 / 600` | `0.20` | `ratio` | `20,00%` |
 
@@ -106,7 +106,7 @@ assert math.isclose(ROA, ROS * ATO, rel_tol=1e-10, abs_tol=1e-10)
 assert math.isclose(ROE, ROS * ATO * EM, rel_tol=1e-10, abs_tol=1e-10)
 ```
 
-Nếu không khớp, phải ghi rõ mức chênh lệch và rà soát nguyên nhân (sai khác phạm vi BCTC, làm tròn trung gian, lệch kỳ số dư đầu/cuối hoặc lỗi ánh xạ biến).
+Khi `revenue = 0` hoặc `revenue < 0`, `ROS` và `ROE_DUPONT` không hợp lệ nhưng `ROA` trực tiếp (`net_income / avg_assets`) vẫn được tính nếu `net_income` và `avg_assets > 0` hợp lệ. Nếu `ROA` và `ROE` khớp nhau khi cả hai đều hợp lệ nhưng lệch `ROE_DUPONT`, ghi rõ mức chênh lệch và rà soát nguyên nhân (sai khác phạm vi BCTC, làm tròn trung gian, lệch kỳ số dư đầu/cuối hoặc lỗi ánh xạ biến).
 
 ---
 
@@ -172,33 +172,34 @@ TMS giả định cao hơn trung vị mẫu **`+2 điểm phần trăm`** (`gap 
 
 ### 7.1. Thứ tự xét trạng thái
 
-Áp dụng theo thứ tự từ trên xuống cho từng chỉ tiêu. Khi nhiều điều kiện cùng xảy ra, chọn mã trạng thái gặp trước và ghi rõ nguyên nhân trong `warning`. Mỗi kết quả `N/A` để trống `value`.
+Áp dụng theo thứ tự từ trên xuống cho từng chỉ tiêu (thống nhất với `efficiency_ratios.md` và giữ `ROA` độc lập với lỗi của DuPont). Khi nhiều điều kiện cùng xảy ra, chọn mã trạng thái gặp trước và ghi rõ nguyên nhân trong `warning`. Mỗi kết quả `N/A` để trống `value`.
 
 | Điều kiện | Trạng thái và xử lý |
 |---|---|
 | Thiếu biến đầu vào bắt buộc (`revenue`, `net_income`, hoặc bất kỳ mốc đầu/cuối nào của tài sản, VCSH) | `missing_input`. Chỉ tiêu phụ thuộc trả về `N/A`. Không thay số đầu kỳ thiếu bằng `0` hoặc lấy số cuối kỳ thay ngầm. |
 | Các đầu vào trong phép tính khác phạm vi BCTC, khác kỳ hoặc đơn vị chưa chuẩn hóa | `not_comparable`. Giữ kết quả nếu từng chỉ tiêu hợp lệ ở phạm vi riêng và tách tập benchmark. |
 | Đầu vào sai định dạng hoặc không hữu hạn | `invalid_input`. Ghi rõ trường lỗi và đối chiếu BCTC gốc. |
-| Số dư tài sản âm bất thường (`assets_begin < 0` hoặc `assets_end < 0`) | `invalid_input`. Kiểm tra theo quy tắc hiệu quả hoạt động trước khi xuất hoặc benchmark. |
-| Mẫu số bằng `0` (`revenue = 0`, `avg_assets = 0`, hoặc `avg_equity = 0`) | `zero_denominator`. Với `revenue = 0`, `ROS` và `ROE_DUPONT` trả về `N/A` (dù `ROE` trực tiếp vẫn tính nếu `avg_equity > 0`). |
-| Mẫu số bình quân âm (`avg_assets < 0` hoặc `avg_equity < 0`) | `invalid_denominator`. Mẫu số âm không có ý nghĩa kinh tế thông thường cho tỷ số DuPont. |
+| Mẫu số bình quân âm (`avg_assets < 0`, `avg_equity < 0`, hoặc `revenue < 0` ở mẫu số `ROS`) | `invalid_denominator`. Kiểm tra mẫu số bình quân âm trước khi xét số dư thành phần âm; `ROA` trực tiếp vẫn tính nếu `net_income` và `avg_assets > 0` hợp lệ. |
+| Mẫu số bình quân bằng `0`, số dư hợp lệ (`avg_assets = 0`, `avg_equity = 0`, hoặc `revenue = 0`) | `zero_denominator`. Với `revenue = 0`, `ROS` và `ROE_DUPONT` trả về `N/A`; `ROA` trực tiếp (`net_income / avg_assets`) vẫn tính nếu `avg_assets > 0` và `ROE` trực tiếp vẫn tính nếu `avg_equity > 0`. |
+| Bình quân dương nhưng có số dư thành phần âm bất thường (ví dụ `assets_begin < 0` hoặc `assets_end < 0` khi `avg_assets > 0`) | `invalid_input`. Kiểm tra theo quy tắc hiệu quả hoạt động trước khi xuất hoặc benchmark; không để lỗi của DuPont làm mất kết quả `ROA` trực tiếp hợp lệ. |
 | VCSH đầu/cuối kỳ đổi dấu dù `avg_equity > 0` | Giữ kết quả số học nếu được phép kèm cảnh báo; **loại khỏi benchmark `ROE`/`EM`** với `not_comparable` theo `financial_formulas.md` D.3. Không diễn giải cơ học `ROE` dương là sinh lời tốt. |
 | Dữ liệu đạt điều kiện (bao gồm `net_income < 0` với mẫu số hợp lệ dương) | `ok`. Giữ nguyên dấu âm cho `ROS`, `ROA`, `ROE`, `ROE_DUPONT`. |
 
 ### 7.2. Các ca kiểm thử bắt buộc (`tests/test_ratios.py`)
 
-Ca 2–8 dùng lại dữ liệu `SIM_DUPONT_FULL` của Ca 1 làm nền và chỉ thay đổi các trường được nêu.
+Ca 2–9 dùng lại dữ liệu `SIM_DUPONT_FULL` của Ca 1 làm nền và chỉ thay đổi các trường được nêu.
 
 | Ca | Tình huống và dữ liệu kiểm thử | Kết quả kỳ vọng |
 |---|---|---|
 | 1 | `SIM_DUPONT_FULL` đầy đủ dữ liệu | `ROS = 0.10`, `ATO = 0.80`, `EM = 2.50`, `ROA = 0.08`, `ROE_DUPONT = 0.20`, `ROE = 0.20`; tất cả `status = ok`. |
 | 2 | `net_income = -120` | Giữ dấu âm: `ROS = -0.10`, `ROA = -0.08`, `ROE = -0.20`, `ROE_DUPONT = -0.20`; đều `status = ok`. |
-| 3 | `revenue = 0` | `ROS` và `ROE_DUPONT` trả về `N/A` (`zero_denominator`); `ATO = 0` nếu đã xác nhận hợp lệ; `ROE = 0.20` (`ok`). |
+| 3 | `revenue = 0` | `ROS` và `ROE_DUPONT` trả về `N/A` (`zero_denominator`); `ATO = 0` nếu đã xác nhận hợp lệ; `ROA = 0.08` (`ok`) và `ROE = 0.20` (`ok`). |
 | 4 | Thiếu `assets_begin` hoặc `equity_begin` | Các chỉ tiêu dùng số bình quân bị ảnh hưởng trả về `N/A` (`missing_input`). |
 | 5 | `equity_begin = equity_end = 0` hoặc âm (`-600`) | `EM`, `ROE`, `ROE_DUPONT` trả về `N/A` với `zero_denominator` (nếu `= 0`) hoặc `invalid_denominator` (nếu `< 0`). |
 | 6 | `equity_begin = -200`, `equity_end = 1400` (`avg_equity = 600 > 0`) | Gắn cảnh báo VCSH đổi dấu; **loại khỏi benchmark `ROE`/`EM`** (`not_comparable`). |
 | 7 | Ghép BCTC hợp nhất với BCTC riêng lẻ | Gắn `not_comparable`, không tính hoặc không đưa chung vào tập benchmark. |
 | 8 | Kiểm tra nhân chưa làm tròn | `math.isclose(ROE, ROS * ATO * EM, rel_tol=1e-10, abs_tol=1e-10)` trả về `True`. |
+| 9 | Doanh thu âm (`revenue < 0`, ví dụ `-1200`) | `ROS`: `invalid_denominator`; `ATO`: `invalid_input` (nếu `avg_assets` hợp lệ); `ROE_DUPONT`: `N/A` (không tính do thành phần không hợp lệ); `ROA` và `ROE` trực tiếp vẫn tính nếu dữ liệu riêng của chúng hợp lệ. |
 
 Khi triển khai tự động, bổ sung `SIM_DUPONT_FULL` vào `tests/sample_data.xlsx`, kết quả kỳ vọng vào `tests/expected_results.xlsx` và đối chiếu bằng `tests/test_ratios.py`. Giữ nguyên dữ liệu `SIM_A` hiện có.
 
@@ -225,3 +226,4 @@ Ví dụ trích hai dòng mã mới cho `SIM_DUPONT_FULL` năm 2025 (lưu số t
 - [profitability_ratios.md](profitability_ratios.md), [efficiency_ratios.md](efficiency_ratios.md) và [solvency_ratios.md](solvency_ratios.md): tham chiếu `ROS`, `ATO`, `ROE`, `ROA` và phân biệt `EM` với `debt_to_equity`.
 - [industry_benchmark.md](industry_benchmark.md): tham chiếu quy tắc chọn tập so sánh ngành.
 - **Thông điệp PR / Commit gợi ý trên GitHub:** `Complete three-factor DuPont analysis`.
+````[cite: 13, 15]
