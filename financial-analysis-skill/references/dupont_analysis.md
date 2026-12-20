@@ -106,7 +106,7 @@ assert math.isclose(ROA, ROS * ATO, rel_tol=1e-10, abs_tol=1e-10)
 assert math.isclose(ROE, ROS * ATO * EM, rel_tol=1e-10, abs_tol=1e-10)
 ```
 
-Khi `revenue = 0` hoặc `revenue < 0`, `ROS` và `ROE_DUPONT` không hợp lệ nhưng `ROA` trực tiếp (`net_income / avg_assets`) vẫn được tính nếu `net_income` và `avg_assets > 0` hợp lệ. Nếu `ROA` và `ROE` khớp nhau khi cả hai đều hợp lệ nhưng lệch `ROE_DUPONT`, ghi rõ mức chênh lệch và rà soát nguyên nhân (sai khác phạm vi BCTC, làm tròn trung gian, lệch kỳ số dư đầu/cuối hoặc lỗi ánh xạ biến).
+Khi `revenue = 0` hoặc `revenue < 0`, `ROS` và `ROE_DUPONT` không hợp lệ nhưng `ROA` trực tiếp (`net_income / avg_assets`) vẫn được tính nếu `net_income` và `avg_assets > 0` hợp lệ. Khi các thành phần DuPont đều hợp lệ, kiểm tra `ROA` trực tiếp có khớp với `ROS × ATO` và `ROE` trực tiếp có khớp với `ROS × ATO × EM` hay không. Nếu không khớp trong phạm vi sai số cho phép, cần rà soát dữ liệu và công thức (sai khác phạm vi BCTC, làm tròn trung gian, lệch kỳ số dư đầu/cuối hoặc lỗi ánh xạ biến).
 
 ---
 
@@ -226,4 +226,4 @@ Ví dụ trích hai dòng mã mới cho `SIM_DUPONT_FULL` năm 2025 (lưu số t
 - [profitability_ratios.md](profitability_ratios.md), [efficiency_ratios.md](efficiency_ratios.md) và [solvency_ratios.md](solvency_ratios.md): tham chiếu `ROS`, `ATO`, `ROE`, `ROA` và phân biệt `EM` với `debt_to_equity`.
 - [industry_benchmark.md](industry_benchmark.md): tham chiếu quy tắc chọn tập so sánh ngành.
 - **Thông điệp PR / Commit gợi ý trên GitHub:** `Complete three-factor DuPont analysis`.
-````[cite: 13, 15]
+````[cite: 13, 15, 17]
