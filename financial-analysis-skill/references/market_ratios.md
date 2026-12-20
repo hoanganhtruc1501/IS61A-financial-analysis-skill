@@ -53,7 +53,7 @@ Tên biến và kiểu dữ liệu tuân thủ [data_dictionary.md](data_diction
   - Nếu dùng BCTC năm được công bố **sau** ngày chốt giá (`price_date`), bắt buộc ghi rõ đây là **phân tích hồi cứu**.
 - **Ghi nhận metadata bắt buộc:** Lưu rõ `price_date`, nguồn giá giao dịch, kỳ `EPS`, ngày công bố BCTC và cách xử lý sự kiện vốn trong trường `source` hoặc metadata đi kèm.
 - **Kiểm tra sự kiện vốn:** Kiểm tra lịch sử chia tách, trả cổ tức bằng cổ phiếu, thưởng cổ phiếu và phát hành quyền mua để đảm bảo `stock_price`, `eps` và `shares_outstanding` tương thích cùng cơ sở.
-- **Quy tắc đơn vị:** `stock_price` (`VND/share`) và `shares_outstanding` (cổ phiếu) giữ nguyên đơn vị thực tế; tuyệt đối **không** nhân hệ số `unit` của BCTC (ví dụ tỷ VND) vào giá cổ phiếu hoặc số lượng cổ phiếu. Chỉ quy đổi `bv_equity` về **VND** trước khi tính `PB`.
+- **Quy tắc đơn vị:** `stock_price` (`VND/share`) và `shares_outstanding` (cổ phiếu) giữ nguyên đơn vị thực tế; tuyệt đối **không** nhân hệ số `unit` của BCTC (ví dụ tỷ VND) vào giá cổ phiếu hoặc số lượng cổ phiếu. Chỉ quy đổi `bv_equity` về **VND** trước khi tính `PB` (kiểm tra trực tiếp hệ số `unit`, đồng tiền và giá trị gốc trên BCTC trước khi tính).
 
 ---
 
@@ -80,6 +80,7 @@ Năm 2025, đơn vị chuẩn **VND** (giá trị giả định phục vụ ki�
 
 - **Giá trị sổ sách trên mỗi cổ phiếu (`BVPS`):** `600.000.000.000 / 50.000.000 = 12.000` VND/CP.
 - **Đối chiếu `PB`:** `stock_price / BVPS = 24.000 / 12.000 = 2,00` lần (khớp chính xác với `market_cap / bv_equity`).
+- **Lưu ý kiểm tra đơn vị:** Việc đối chiếu `PB` với `stock_price / BVPS` chỉ kiểm tra tính nhất quán số học, **không phát hiện được lỗi sai đơn vị `bv_equity`** nếu cả hai công thức cùng dùng VCSH sai đơn vị; phải kiểm tra trực tiếp hệ số `unit`, đồng tiền và giá trị gốc trên BCTC trước khi tính.
 
 ---
 
@@ -125,10 +126,11 @@ TMS giả định thấp hơn trung vị mẫu **`−2 lần`** (`gap = 10 − 1
 
 Áp dụng theo thứ tự từ trên xuống cho từng chỉ tiêu. Khi nhiều điều kiện cùng xảy ra, chọn mã trạng thái gặp trước và ghi rõ nguyên nhân ở `warning`. Mỗi kết quả `N/A` để trống `value`.
 
-| Điều kiện | Trạng thái và xử lý |
+| Điều kiện / Dữ liệu | Trạng thái (`status`) và xử lý |
 |---|---|
-| Thiếu biến đầu vào bắt buộc (`stock_price`, `shares_outstanding`, `eps`, `bv_equity`, hoặc thiếu `price_date`) | `missing_input`. Không suy đoán giá cổ phiếu vào ngày không giao dịch. |
+| Ô trống hoặc `NaN` biểu thị dữ liệu thiếu (thiếu `stock_price`, `shares_outstanding`, `eps`, `bv_equity`, hoặc thiếu `price_date`) | `missing_input`. Không suy đoán giá cổ phiếu vào ngày không giao dịch. |
 | Ngày giá không khớp ngày `shares_outstanding`, hoặc không khớp kỳ/phạm vi BCTC và chưa chuẩn hóa | `not_comparable`. Ghi rõ sự chênh lệch ngày hoặc phạm vi. |
+| Giá trị vô hạn (`inf`, `-inf`) hoặc sai kiểu số | `invalid_input`. Ghi rõ trường lỗi và đối chiếu dữ liệu gốc. |
 | `stock_price <= 0` hoặc `shares_outstanding <= 0` | `invalid_input` (khi là tử số hoặc đầu vào phép nhân). |
 | `eps = 0` khi tính `PE` hoặc `bv_equity = 0` khi tính `PB` | `zero_denominator`. Chỉ tiêu phụ thuộc trả về `N/A`. |
 | `eps < 0` khi tính `PE` hoặc `bv_equity < 0` khi tính `PB` | `invalid_denominator`. **Riêng mã `EPS`:** vẫn giữ giá trị `eps` âm (`status = ok`) nếu là số EPS công bố hợp lệ. |
@@ -142,10 +144,11 @@ TMS giả định thấp hơn trung vị mẫu **`−2 lần`** (`gap = 10 − 1
 | 2 | `eps = -1000` (công bố hợp lệ) | `EPS = -1000` (`ok`); `PE = N/A` (`invalid_denominator`). |
 | 3 | `eps = 0` | `EPS = 0` (`ok`); `PE = N/A` (`zero_denominator`). |
 | 4 | `bv_equity = 0` hoặc âm (`-100 tỷ VND`) | `PB = N/A` với `zero_denominator` (nếu `= 0`) hoặc `invalid_denominator` (nếu `< 0`). |
-| 5 | Sai đơn vị VND (ví dụ chưa quy đổi `bv_equity` từ tỷ VND sang VND) | Phải phát hiện bất thường đơn vị khi đối chiếu `BVPS` / `PB` và chuẩn hóa đúng về `VND`. |
+| 5 | Sai đơn vị VND (ví dụ chưa quy đổi `bv_equity` từ tỷ VND sang VND) | **Kiểm tra trực tiếp hệ số `unit`, đồng tiền và giá trị gốc trên BCTC trước khi tính** (không dựa vào đối chiếu `PB` với `BVPS` vì cả hai cùng dùng VCSH sai đơn vị vẫn có thể khớp nhau nhưng sai về giá trị). |
 | 6 | Ngày `price_date` không khớp ngày `shares_outstanding` | Gắn `not_comparable`, không tính vốn hóa hay `PB` từ hai ngày lệch nhau. |
-| 7 | Thiếu `eps` công bố | `EPS` và `PE` trả về `N/A` (`missing_input`); không tự lấy `LNST / số CP cuối kỳ`. |
+| 7 | Thiếu `eps` công bố (tính độc lập của từng chỉ tiêu) | `EPS` và `PE` trả về `N/A` (`missing_input`); không tự lấy `LNST / số CP cuối kỳ`. **`market_cap` và `PB` vẫn tính bình thường** nếu đủ dữ liệu tương ứng. |
 | 8 | Tập benchmark không có quan sát hợp lệ | Giữ nguyên `value` (`ok`), `peer_count = 0`, để trống median/Q1/Q3/`gap`, ghi lý do ở `warning`. |
+| 9 | Thiếu `stock_price` (ô trống/`NaN`, tính độc lập của từng chỉ tiêu) | `market_cap`, `PE`, `PB` trả về `N/A` (`missing_input`). **`EPS` công bố hợp lệ vẫn giữ nguyên giá trị** (`status = ok`). |
 
 ---
 
