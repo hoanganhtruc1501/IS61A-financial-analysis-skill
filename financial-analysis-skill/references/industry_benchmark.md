@@ -2,8 +2,8 @@
 
 **Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
 **Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
-**Mã phân ngành:** ICB L3: `502060` / `2770`  
-**Phiên bản:** 1.1  
+**Mã phân ngành** ICB L3 theo nguồn và phiên bản đã xác minh. Xem mục 2.3.  
+**Phiên bản** 1.2  
 **Vai trò trong Skill:** Quy định phương pháp chuẩn để tính trung vị (`industry_median`), tứ phân vị (`Q1`, `Q3`), độ chênh lệch (`gap`), quy tắc lọc dữ liệu hợp lệ, xử lý cỡ mẫu nhỏ và cách diễn giải vị thế doanh nghiệp so với nhóm so sánh.
 
 > **Lưu ý về dữ liệu:** Các ví dụ số học trong tài liệu này là **số liệu giả định/mô phỏng** phục vụ kiểm thử công thức và mã Python (`scripts/industry_benchmark.py`). Tuyệt đối không gộp dữ liệu giả định (`SIM_*`) vào mẫu ngành thật.
@@ -30,22 +30,26 @@
 
 ### 2.2. Quy ước bao gồm doanh nghiệp mục tiêu (*Target Company*)
 
-- **Mặc định của Skill (`inclusive peer group`):** Bao gồm cả doanh nghiệp mục tiêu trong tập mẫu 5 doanh nghiệp khi tính `industry_median`, `industry_q1`, `industry_q3`. Quy ước này đảm bảo đồng bộ hoàn toàn với `scripts/industry_benchmark.py` (thực hiện `groupby` trên toàn bộ 5 mã) và phù hợp với cỡ mẫu nhỏ (5 doanh nghiệp).
-- **Tùy chọn mở rộng (`exclusive peer group`):** Khi mở rộng sang tập toàn ngành (cỡ mẫu lớn), có thể tính bổ trợ loại trừ doanh nghiệp mục tiêu để đối chiếu thêm, nhưng phải ghi chú rõ trong báo cáo.
+- **Mặc định của Skill (`inclusive peer group`):** Bao gồm cả doanh nghiệp mục tiêu trong tập mẫu 5 doanh nghiệp khi tính `industry_median`, `industry_q1`, `industry_q3`. Doanh nghiệp mục tiêu chỉ đóng góp một quan sát khi đáp ứng điều kiện của tập so sánh ở mục 3.
+- **Tùy chọn mở rộng (`exclusive peer group`):** Khi mở rộng sang tập toàn ngành (cỡ mẫu lớn), có thể tính bổ trợ sau khi loại doanh nghiệp mục tiêu. Dùng `peer_set_id` riêng cho từng tập đã áp dụng quy ước loại trừ và ghi rõ doanh nghiệp mục tiêu.
 
-Mỗi dòng kết quả benchmark phải ghi đầy đủ siêu dữ liệu: `peer_set_id`, `peer_count` (số doanh nghiệp hợp lệ thực tế), `industry_icb_l3` và ghi rõ quy ước mẫu (`inclusive` hay `exclusive`).
+Mỗi dòng benchmark ghi `peer_set_id`, `peer_count`, `industry_icb_l3` và quy ước `inclusive` hoặc `exclusive`. ID `GROUP_5_LOGISTICS` nhận diện mẫu nhóm khi điều kiện so sánh đồng nhất. Tạo ID riêng khi đổi danh sách doanh nghiệp, phạm vi BCTC, phương pháp, định nghĩa phân khúc hoặc quy ước bao gồm doanh nghiệp mục tiêu. Lưu các điều kiện và danh sách doanh nghiệp trong `source` hoặc metadata được tham chiếu.
+
+### 2.3. Chuẩn hóa ICB L3
+
+- Xác minh nguồn phân ngành theo doanh nghiệp và năm. Lưu mã gốc `industry_icb_l3_raw`, phiên bản `icb_version`, `classification_source` (tài liệu hoặc URL, ngày tra cứu) và năm có hiệu lực.
+- `502060` là mã Industrial Transportation trong hệ ICB hiện hành được nêu tại Data Dictionary. Một số nguồn Việt Nam dùng `2770` theo hệ cũ. Dùng một hệ chuẩn cho một tập benchmark. Chỉ ánh xạ mã cũ khi có bảng đối chiếu có nguồn và phạm vi phù hợp, rồi ghi mã gốc và quy tắc ánh xạ. Lưu mã `industry_icb_l3` dưới dạng chuỗi sau khi xác minh.
+- Khi thiếu căn cứ phân ngành hoặc ánh xạ lịch sử, giữ mã chuẩn trống và ghi lý do. Nếu dùng mẫu nhóm cố định, ghi rõ giả định về phạm vi mẫu 2021–2025. [data_dictionary.md, mục 1](data_dictionary.md#1-phạm-vi-nhóm-và-phân-ngành)
 
 ---
 
 ## 3. Quy trình 5 bước tính trung vị, tứ phân vị và xử lý cỡ mẫu
 
-1. **Chuẩn hóa điều kiện đầu vào:** Nhóm dữ liệu theo đúng bộ khóa `['industry_icb_l3', 'year', 'metric']`. Đảm bảo cùng đơn vị tiền tệ chuẩn, cùng phạm vi BCTC (`consolidated` hoặc `separate`) và cùng phương pháp proxy.
-2. **Lọc quan sát hợp lệ:** Chỉ đưa vào tập tính toán các bản ghi thỏa mãn đồng thời:
-   - `status == "ok"`
-   - `value` là số hữu hạn (`np.isfinite(value)`)
-   - Không phải mã mô phỏng (`~company_id.startswith("SIM_")`)
-   - **Tuyệt đối không** thay `N/A` bằng `0`.
-3. **Tính thống kê phân vị trên số chưa làm tròn:**
+1. **Chuẩn hóa trước khi phân nhóm.** Kiểm tra cùng mã và định nghĩa chỉ tiêu, năm và độ dài kỳ, phạm vi BCTC, đơn vị, cách tính (ví dụ chỉ tiêu proxy và chỉ tiêu theo doanh thu bán chịu), năm gốc của chỉ số xu hướng hoặc khoảng năm của CAGR. Với chỉ tiêu phân khúc, kiểm tra cùng loại hoạt động, phạm vi phân khúc và quy tắc chọn hoặc tổng hợp kết quả đại diện. Sau đó nhóm theo `['industry_icb_l3', 'year', 'metric', 'peer_set_id']`. Trong thống kê phân khúc, dùng mã chỉ tiêu chuẩn làm `metric` và dùng `peer_set_id` để nhận diện loại hoạt động so sánh. Metadata ánh xạ kết quả từ mã kết hợp với `segment_id` sang đúng tập. [industry_specific_ratios.md](industry_specific_ratios.md)
+2. **Lọc và kiểm tra trùng doanh nghiệp.** Chỉ dùng bản ghi `status = ok` có `value` dạng số hữu hạn và thuộc dữ liệu thực. Giữ số 0 và số âm hợp lệ theo điều kiện từng chỉ tiêu. Ô thiếu hoặc không hợp lệ giữ trống. Loại dữ liệu mô phỏng, kể cả mã `SIM_*`, khỏi benchmark thật.
+   - Mỗi `company_id` chỉ được tính một lần trong cùng khóa benchmark. Sau khi chọn đúng phạm vi, kỳ và phương pháp, giữ một bản ghi có nguồn xác minh. Nếu bản ghi trùng có số liệu bất nhất, đối chiếu BCTC hoặc phiên bản điều chỉnh. Loại khỏi tập và ghi cảnh báo nếu chưa xác định được bản ghi đại diện.
+   - Khi một doanh nghiệp có nhiều phân khúc, chọn một đại diện theo quy tắc đã ghi hoặc tính lại từ tử số và mẫu số của các phân khúc cùng định nghĩa, đủ dữ liệu và không chồng lấn. `peer_count` là số doanh nghiệp duy nhất có kết quả hợp lệ sau bước này.
+3. **Tính thống kê phân vị trên số chưa làm tròn.**
 
 | Công cụ | Công thức `industry_median` | Công thức `industry_q1` (25%) | Công thức `industry_q3` (75%) |
 |---|---|---|---|
@@ -55,12 +59,14 @@ Mỗi dòng kết quả benchmark phải ghi đầy đủ siêu dữ liệu: `pe
 4. **Tính độ chênh lệch (`gap`):** `gap = value - industry_median` (chỉ tính khi chỉ tiêu của doanh nghiệp có `status == "ok"` và có `industry_median`).
    - Với chỉ tiêu tỷ lệ (`ratio`): diễn giải bằng **điểm phần trăm (đpt)** (ví dụ: `+2,50 đpt`).
    - Với chỉ tiêu vòng quay / hệ số (`times`): diễn giải bằng **lần** (ví dụ: `+0,40 lần`).
-   - Với chỉ tiêu số ngày (`days`): diễn giải bằng **ngày** (ví dụ: `-5,2 ngày`).
+   - Với chỉ tiêu số ngày (`days`), trình bày bằng **ngày** (ví dụ `-5,2 ngày`).
+   - Với chỉ tiêu tiền (`money` hoặc `VND`), tính `gap` trên giá trị đã chuẩn hóa về cùng đơn vị tiền. Ví dụ `gap = -5000000000` VND hiển thị −5.000 triệu VND nếu báo cáo chia cho `1000000`.
+   - Với chỉ số xu hướng (`index`), dùng **điểm chỉ số** cùng năm gốc. Ví dụ `150 - 125 = 25` điểm chỉ số. Với `VND/TEU`, `VND/ton`, `DWT/vessel` và `TEU/vessel`, giữ đơn vị của chỉ tiêu.
 5. **Quy tắc xử lý ngưỡng cỡ mẫu (`peer_count`) và gắn cờ cảnh báo (`warning`):**
 
 | Ngưỡng `peer_count` | Quy tắc tính toán & diễn giải | Nội dung cảnh báo chuẩn (`warning`) |
 |---|---|---|
-| `peer_count == 0` | Giữ nguyên `value` của doanh nghiệp; để trống toàn bộ cột benchmark (`industry_median`, `industry_q1`, `industry_q3`, `gap` = `N/A`) | `"Thiếu dữ liệu nhóm so sánh"` |
+| `peer_count == 0` | Giữ `value` và `status = ok` nếu chỉ tiêu của doanh nghiệp hợp lệ. Để trống `industry_median`, `industry_q1`, `industry_q3` và `gap`. | `"Thiếu dữ liệu nhóm so sánh phù hợp"` |
 | `peer_count == 1` hoặc `2` | Có thể tính `industry_median` nhưng **không diễn giải khoảng tứ phân vị `Q1`–`Q3` như một phân phối ngành chuẩn** | `"Cỡ mẫu rất nhỏ (peer_count < 3), hạn chế ý nghĩa thống kê"` |
 | `3 <= peer_count < 5` | Tính đầy đủ `Q1`, `industry_median`, `Q3` và `gap`, kèm lưu ý cỡ mẫu nhỏ | `"Cỡ mẫu so sánh nhỏ (peer_count < 5)"` |
 | `peer_count >= 5` | Tính đầy đủ và diễn giải theo 4 vùng phân vị (vẫn lưu ý đặc thù phân khúc của từng doanh nghiệp) | *(Không có cảnh báo cỡ mẫu)* |
@@ -83,7 +89,7 @@ Mỗi dòng kết quả benchmark phải ghi đầy đủ siêu dữ liệu: `pe
 Vị trí `> Q3` hay `< Q1` không tự động đồng nghĩa "tốt" hay "xấu" mà phải gắn với chiều bản chất của từng nhóm chỉ tiêu:
 
 1. **Nhóm cao hơn thường thuận lợi hơn:** `ROE`, `ROA`, `ROS`, `gross_margin`, `ebit_margin`, `ATO`, `interest_coverage`, `ocf_margin` *(vẫn cần kiểm tra chất lượng lợi nhuận, đòn bẩy và đặc thù mô hình)*.
-2. **Nhóm thấp hơn thường thuận lợi hơn:** `DSO`, `DIO`, `CCC`, `debt_to_equity`, `liabilities_to_assets`, `net_debt_to_ebitda`, `fuel_to_revenue` *(vẫn cần kiểm tra ngữ cảnh mở rộng đầu tư hoặc chiến lược tín dụng)*.
+2. **Nhóm thấp hơn thường thuận lợi hơn:** `DSO`, `DIO`, `CCC`, `debt_to_equity`, `liabilities_to_assets`, `net_debt_to_ebitda`, `fuel_cost_ratio` *(vẫn cần kiểm tra ngữ cảnh mở rộng đầu tư hoặc chiến lược tín dụng)*.
 3. **Nhóm cần xem trong vùng hợp lý / phụ thuộc mô hình:** `current_ratio`, `quick_ratio`, `DPO`, `fixed_asset_turnover` *(quá cao có thể gây ứ đọng vốn hoặc do tài sản đã khấu hao hết; quá thấp có thể tiềm ẩn rủi ro thanh khoản hoặc quá tải công suất)*.
 
 ### 4.3. Ví dụ kiểm chứng giả định (`SIM_BENCH_ATO`)
@@ -97,17 +103,25 @@ Giả sử chỉ tiêu **`ATO` năm 2025** (đơn vị: `times`) của 5 doanh n
 
 ---
 
-## 5. Chuẩn hóa định dạng đầu ra benchmark (`Ratio_Results`)
+## 5. Schema đầu ra và quy tắc ghép
 
-Kết quả benchmark được ghép trực tiếp vào bảng `Ratio_Results` theo đúng schema 14 cột chuẩn tại [data_dictionary.md](data_dictionary.md) (giữ số thực chưa làm tròn ở tầng lưu trữ). Dưới đây là bảng minh họa từ ví dụ giả định **`SIM_BENCH_ATO`** (năm 2025):
+Dùng các sheet trong [input_template.xlsx](../assets/input_template.xlsx) và quy ước tại [data_dictionary.md](data_dictionary.md).
 
-| company_id | year | industry_icb_l3 | metric | value | unit | industry_median | industry_q1 | industry_q3 | peer_count | peer_set_id | gap | status | warning |
-|---|---:|---|---|---:|---|---:|---:|---:|---:|---|---:|---|---|
-| GMD | 2025 | 502060 | ATO | 0.70 | times | 0.80 | 0.70 | 1.00 | 5 | GROUP_5_LOGISTICS | -0.10 | ok | |
-| VSC | 2025 | 502060 | ATO | 0.60 | times | 0.80 | 0.70 | 1.00 | 5 | GROUP_5_LOGISTICS | -0.20 | ok | |
-| TMS | 2025 | 502060 | ATO | 1.20 | times | 0.80 | 0.70 | 1.00 | 5 | GROUP_5_LOGISTICS | 0.40 | ok | |
-| PVT | 2025 | 502060 | ATO | 0.80 | times | 0.80 | 0.70 | 1.00 | 5 | GROUP_5_LOGISTICS | 0.00 | ok | |
-| HAH | 2025 | 502060 | ATO | 1.00 | times | 0.80 | 0.70 | 1.00 | 5 | GROUP_5_LOGISTICS | 0.20 | ok | |
+| Bảng | Khóa | Các cột theo thứ tự mẫu Excel |
+|---|---|---|
+| `Ratio_Results` (15 cột) | `company_id + year + metric` | `company_id`, `year`, `industry_icb_l3`, `metric`, `value`, `unit`, `industry_median`, `industry_q1`, `industry_q3`, `peer_count`, `peer_set_id`, `gap`, `status`, `warning`, `source` |
+| `Industry_Benchmark` (12 cột) | `year + industry_icb_l3 + metric + peer_set_id` | `year`, `industry_icb_l3`, `metric`, `peer_set_id`, `unit`, `industry_median`, `industry_q1`, `industry_q3`, `peer_count`, `status`, `warning`, `source` |
+
+- `Ratio_Results.source` trỏ tới nguồn số liệu và phương pháp tính chỉ tiêu. `Industry_Benchmark.source` trỏ tới danh sách quan sát hợp lệ, nguồn phân ngành, tiêu chí tập so sánh và phương pháp phân vị. Lưu các số chưa làm tròn.
+- Ghép benchmark bằng đủ bốn thành phần khóa. Kiểm tra mỗi khóa benchmark có đúng một dòng trước khi ghép. Với mã kết quả có hậu tố phân khúc, lấy mã chuẩn và `peer_set_id` đã xác minh từ metadata ánh xạ. Khi có nhiều tập phù hợp, xuất tập được chọn theo chính sách của báo cáo hoặc báo cáo bổ trợ riêng để giữ khóa `Ratio_Results`.
+- Phạm vi BCTC hoặc phương pháp khác chỉ làm bản ghi không đủ điều kiện của tập đó. Nếu chỉ tiêu riêng đã tính hợp lệ thì giữ `value` và `status = ok`. Có thể ghép với tập tương đồng khác. Nếu không có tập phù hợp, lưu `peer_count = 0`, các thống kê và `gap` để trống, ghi lý do ở `warning`. Nếu xuất một dòng `Industry_Benchmark` cho tập đã xác định nhưng không có quan sát hợp lệ, dùng `status = missing_input` ở dòng thống kê đó.
+- Dùng `not_comparable` ở kết quả riêng khi chính các đầu vào của phép tính bất tương đồng và chưa chuẩn hóa được.
+
+Ví dụ trích một dòng `Ratio_Results` minh họa, dùng mã mô phỏng và để trống mã ICB chưa xác minh. Thống kê lấy từ ví dụ mục 4.3.
+
+| company_id | year | industry_icb_l3 | metric | value | unit | industry_median | industry_q1 | industry_q3 | peer_count | peer_set_id | gap | status | warning | source |
+|---|---:|---|---|---:|---|---:|---:|---:|---:|---|---:|---|---|---|
+| SIM_BENCH_TMS | 2025 | | ATO | 1.20 | times | 0.80 | 0.70 | 1.00 | 5 | SIM_BENCH_ATO | 0.40 | ok | Dữ liệu mô phỏng | Mục 4.3 |
 
 ---
 
@@ -118,9 +132,12 @@ Kết quả benchmark được ghép trực tiếp vào bảng `Ratio_Results` t
 | 1 | Cả 5 doanh nghiệp đều hợp lệ (`status = ok`) | Tính đủ `Q1`, `industry_median`, `Q3`, `gap`, `peer_count = 5` |
 | 2 | 1 doanh nghiệp có `status = missing_input` hoặc `zero_denominator` | Loại khỏi tập tính trung vị; `peer_count = 4`, gắn cảnh báo `"Cỡ mẫu so sánh nhỏ (peer_count < 5)"` |
 | 3 | Chỉ có 1 hoặc 2 doanh nghiệp hợp lệ (`peer_count < 3`) | Có thể tính `industry_median` nhưng không diễn giải `Q1`–`Q3` như phân phối chuẩn; gắn cảnh báo `"Cỡ mẫu rất nhỏ (peer_count < 3), hạn chế ý nghĩa thống kê"` |
-| 4 | Có bản ghi giả định `SIM_*` trong file đầu vào | Tự động loại `SIM_*` khỏi tập benchmark khi `exclude_simulated = True` |
-| 5 | Doanh nghiệp mục tiêu có phạm vi BCTC khác tập so sánh (`separate` vs `consolidated`) | Gắn `status = not_comparable` ở bước đối chiếu benchmark (không gộp vào tập tính trung vị), hoặc lọc riêng theo phạm vi `consolidated` |
-| 6 | Không có doanh nghiệp nào hợp lệ cho năm đó (`peer_count = 0`) | Giữ nguyên `value` hợp lệ của doanh nghiệp mục tiêu; các cột benchmark để `N/A`, cảnh báo `"Thiếu dữ liệu nhóm so sánh"` |
+| 4 | Có bản ghi giả định `SIM_*` trong file đầu vào | Loại `SIM_*` khỏi tập benchmark dữ liệu thực. Chỉ dùng các dòng mô phỏng trong tập kiểm thử riêng. |
+| 5 | Chỉ tiêu mục tiêu hợp lệ từ BCTC riêng, tập so sánh dùng BCTC hợp nhất | Giữ `value` và `status = ok`. Tách khỏi tập đang xét, ghi cảnh báo khác phạm vi và thử tập tương đồng. Nếu thiếu tập phù hợp, `peer_count = 0`, bỏ trống các thống kê và `gap`. |
+| 6 | Không có doanh nghiệp đủ điều kiện (`peer_count = 0`) | Giữ `value` và `status = ok` của kết quả hợp lệ. Để trống thống kê và `gap`, ghi cảnh báo thiếu mẫu. |
+| 7 | ATO của một doanh nghiệp xuất hiện hai lần trong cùng khóa | Tính doanh nghiệp một lần sau đối chiếu nguồn. Với ví dụ mục 4.3 và một dòng GMD trùng, `peer_count = 5` và trung vị vẫn bằng 0,80. |
+| 8 | Giá trị hợp lệ của `net_debt` là âm hoặc bằng 0 | Giữ cả hai khi tính phân vị. Loại ô thiếu, sai định dạng hoặc không hữu hạn. |
+| 9 | Cùng mã và năm nhưng khác `peer_set_id` | Tính và ghép theo hai khóa riêng. Thống kê của tập này không điền sang tập kia. |
 
 ---
 
@@ -128,5 +145,5 @@ Kết quả benchmark được ghép trực tiếp vào bảng `Ratio_Results` t
 
 - **Phân tích dữ liệu TCDN W7+8+9** (Học viện Ngân hàng — Bộ môn Công nghệ Tài chính): chuẩn mực so sánh trung vị, phân vị ngành và kiểm soát tính so sánh được.
 - **FinTech AI Session 1** & **Example Session1** (*Lumen Electronics*): phương pháp trình bày bảng đối chiếu benchmark và diễn giải vị thế doanh nghiệp.
-- Mã thực thi: [scripts/industry_benchmark.py](../scripts/industry_benchmark.py)
+- Tham chiếu khi đối chiếu triển khai với đặc tả trên. [scripts/industry_benchmark.py](../scripts/industry_benchmark.py)
 - Tài liệu liên quan: [data_dictionary.md](data_dictionary.md), [financial_formulas.md](financial_formulas.md), [efficiency_ratios.md](efficiency_ratios.md), [assets/report_template.md](../assets/report_template.md).
