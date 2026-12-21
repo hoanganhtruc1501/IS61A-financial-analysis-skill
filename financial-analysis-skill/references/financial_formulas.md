@@ -12,7 +12,7 @@
 4. **Đơn vị đầu ra:** ratio lưu số thập phân (0.12 → 12% khi hiển thị); times lưu số lần; days lưu số ngày; money lưu đơn vị tiền chuẩn đã khai báo; index lưu điểm chỉ số. Phần trăm và lần không được nhân thêm 100 trong dữ liệu.
 5. **Hàm chia an toàn:** thiếu dữ liệu hoặc mẫu số 0 → N/A, không tạo số; mẫu số âm nếu không có ý nghĩa kinh tế → N/A. Giữ tử số âm khi phù hợp (lỗ, OCF âm, EBIT âm). Không làm tròn trước khi tính trung vị hoặc DuPont.
 6. **Dữ liệu nguồn:** giữ dấu dòng tiền thuần; chi phí và CAPEX ghi theo quy ước Data Dictionary. Không tự suy ra số liệu không công bố. Lưu `source`, `status`, `warning`, phương pháp/proxy và phạm vi.
-7. **So sánh:** chỉ so chỉ tiêu cùng mã, công thức, phạm vi, năm, đơn vị và phương pháp. Không ép chỉ tiêu đặc thù vào DN không có hoạt động tương ứng. Phần chưa có trong mẫu Excel hiện tại sẽ được mở rộng ở bước đồng bộ mẫu, không đồng nghĩa đã có số liệu.
+7. **So sánh:** chỉ so chỉ tiêu cùng mã, công thức, phạm vi, năm, đơn vị và phương pháp. Không ép chỉ tiêu đặc thù vào DN không có hoạt động tương ứng. Mẫu Excel hiện hành đã có các sheet và trường mở rộng nêu tại data_dictionary.md; có header không đồng nghĩa có đủ dữ liệu thực tế.
 
 ### A.1. Biến trung gian và tiền xử lý
 
@@ -196,7 +196,7 @@ CAPEX intensity đã có mã capex_to_revenue ở nhóm 6 (không tạo chỉ ti
 
 ## C. Kiểm tra so sánh với trung vị
 
-Theo từng năm và mã chỉ tiêu: tính median của giá trị hợp lệ có cùng phương pháp; peer_count là số DN thực sự được dùng. Gap = value - industry_median. Ví dụ 5 tỷ lệ giả định 0.08, 0.10, 0.12, 0.15, 0.20 → trung vị 0.12; DN đạt 0.08 có gap -0.04 (thấp hơn 4 điểm phần trăm). Nếu chỉ dùng 5 mã của nhóm, gọi là **trung vị mẫu so sánh**, không phải toàn ngành. Ghi rõ có/không có DN mục tiêu trong mẫu; quy tắc chọn tập so sánh chi tiết sẽ đặt ở [industry_benchmark.md](industry_benchmark.md).
+Theo từng năm và mã chỉ tiêu: tính median của giá trị hợp lệ có cùng phương pháp; peer_count là số DN thực sự được dùng. Gap = value - industry_median. Ví dụ 5 tỷ lệ giả định 0.08, 0.10, 0.12, 0.15, 0.20 → trung vị 0.12; DN đạt 0.08 có gap -0.04 (thấp hơn 4 điểm phần trăm). Nếu chỉ dùng 5 mã của nhóm, gọi là **trung vị mẫu so sánh**, không phải toàn ngành. Ghi rõ có/không có DN mục tiêu trong mẫu; quy tắc chọn tập so sánh chi tiết được quy định tại [industry_benchmark.md](industry_benchmark.md).
 
 Không đưa dữ liệu mô phỏng vào mẫu thật. Không so proxy với dạng chính xác. Không tính median khi không có quan sát hợp lệ; báo số quan sát và lý do loại, không coi N/A bằng 0.
 
@@ -234,7 +234,7 @@ Dùng `tests/sample_data.xlsx` và `tests/expected_results.xlsx` (dữ liệu m�
 | Số dư đầu kỳ hoặc cuối kỳ âm bất thường khi tính vòng quay | Mẫu số bình quân âm dùng `invalid_denominator`. Nếu bình quân dương nhưng có một số dư bất thường, trả về `N/A` với mã `invalid_input`. Xem thứ tự xử lý tại [efficiency_ratios.md](efficiency_ratios.md#81-bảng-xử-lý-các-trường-hợp-biên). |
 | Thiếu số đầu kỳ | N/A cho chỉ tiêu cần số bình quân; missing_input |
 | VCSH bình quân hoặc cuối kỳ (tùy công thức) âm | N/A với ROE hoặc hệ số chia VCSH; invalid_denominator; ghi chú nguyên nhân |
-| VCSH đầu/cuối kỳ đổi dấu dù bình quân dương | Cảnh báo, not_comparable đối với ROE/EM khi benchmark; nếu báo tỷ lệ số học phải gắn cảnh báo riêng |
+| VCSH đầu/cuối kỳ đổi dấu dù bình quân dương | Đánh dấu not_comparable cho ROE, EM và ROE_DUPONT; áp dụng tương tự với ROE_PARENT nếu VCSH thuộc cổ đông mẹ đổi dấu dù bình quân dương. Để trống value chuẩn; nếu cần trình bày tỷ lệ số học, ghi riêng ngoài bảng chỉ tiêu chuẩn kèm cảnh báo và không benchmark. |
 | LNST âm, tài sản bình quân dương | ROA âm hợp lệ; giữ dấu |
 | EBITDA <= 0 | Nợ ròng/EBITDA N/A; zero_denominator hoặc invalid_denominator |
 | EPS <= 0 | P/E N/A; ghi chú không có ý nghĩa định giá thông thường |

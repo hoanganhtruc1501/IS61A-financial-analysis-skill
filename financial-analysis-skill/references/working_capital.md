@@ -295,14 +295,14 @@ Khi đồng thời phát sinh nhiều lỗi trên cùng một chỉ tiêu, mã P
 | `TC_WC_09b` | **`DSO`, `DIO`, `DPO` hợp lệ riêng lẻ nhưng khác phạm vi BCTC:** ví dụ `DSO` và `DIO` đều tính đầy đủ từ BCTC hợp nhất (`ok`), còn `DPO` tính đầy đủ từ BCTC riêng lẻ (`ok`) | `DSO`, `DIO`, `DPO` giữ kết quả tính riêng lẻ hợp lệ (`ok`), nhưng **`CCC` phải trả về `N/A` với `status = not_comparable`** kèm cảnh báo không thể cộng trừ các chỉ tiêu khác phạm vi BCTC *(áp dụng tương tự cho `CCC_CREDIT` khi `DSO_CREDIT`, `DIO`, `DPO_CREDIT` dùng các phạm vi BCTC khác nhau)*. |
 | `TC_WC_10` | **Không có benchmark hợp lệ:** giữ `TC_WC_01` nhưng không có doanh nghiệp so sánh hợp lệ | Giữ nguyên toàn bộ `value` và `status = ok` cho cả 9 chỉ tiêu; ghi **`peer_count = 0` vào chính cột `peer_count`**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` và ghi cảnh báo thiếu benchmark ở `warning`. |
 
-*Tóm tắt kiểm tra nhanh `CCC_CREDIT` trong `TC_WC_06b` (phục vụ đối chiếu `test_ratios.py`):*
+*Tóm tắt kiểm tra nhanh `CCC_CREDIT` trong `TC_WC_06b` (phục vụ đối chiếu `test_formulas.py`):*
 
 | Tình huống | `CCC_CREDIT` | `status` |
 |---|---|---|
 | `credit_sales = 0` | `N/A` | `zero_denominator` |
 | `purchases = -600` | `N/A` | `invalid_denominator` |
 
-> **Lưu ý triển khai kiểm thử:** Khi triển khai mã Python, bổ sung bộ `SIM_WC_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_ratios.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
+> **Lưu ý triển khai kiểm thử:** Khi triển khai mã Python, bổ sung bộ `SIM_WC_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_formulas.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
 
 ---
 

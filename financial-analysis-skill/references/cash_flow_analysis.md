@@ -285,7 +285,7 @@ Hệ thống sử dụng thống nhất đúng **7 mã `status` chuẩn**: `ok`,
 
 *Đối chiếu bổ sung với `SIM_A` hiện có trong `tests/sample_data.xlsx` (`currency = USD`, `unit = 1`, `2025`: `revenue = 24.000.000 USD`, `net_income = 2.400.000 USD`, `operating_cash_flow = 200.000 USD`, thiếu `total_debt` và `capex`): `ocf_margin = 0.008333` (`0,83%`, `ok`), `ocf_to_net_income = 0.083333` (`0,08 lần`, `ok`), trong khi `ocf_to_debt`, `FCF`, `capex_to_revenue` trả về `N/A` (`missing_input`). Nếu sau này mở rộng `SIM_A` có `capex` bằng `USD` nhưng thiếu tỷ giá quy đổi xác minh sang `VND`, giá trị `FCF` bằng `USD` chưa quy đổi **chỉ được trình bày riêng bằng đồng tiền gốc `USD`**, tuyệt đối không được lưu vào `Ratio_Results` như một giá trị `VND` và không được đưa vào tập benchmark `VND`.*
 
-> **Lưu ý triển khai kiểm thử:** Khi phát triển mã Python, bổ sung bộ `SIM_CF_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_ratios.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
+> **Lưu ý triển khai kiểm thử:** Khi phát triển mã Python, bổ sung bộ `SIM_CF_FULL` cùng các ca biên vào `tests/sample_data.xlsx`, giá trị kỳ vọng vào `tests/expected_results.xlsx` và mã kiểm thử vào `tests/test_formulas.py`; **giữ nguyên dữ liệu `SIM_A` hiện có** không ghi đè. Bảng trên là tài liệu thiết kế kiểm thử, **chưa phải** xác nhận mã Python đã chạy kiểm thử thành công.
 
 ---
 

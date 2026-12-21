@@ -49,7 +49,7 @@ Mỗi dòng benchmark ghi `peer_set_id`, `peer_count`, `industry_icb_l3` và quy
 
 1. **Chuẩn hóa trước khi phân nhóm.** Kiểm tra cùng mã và định nghĩa chỉ tiêu, năm và độ dài kỳ, phạm vi BCTC, đơn vị, cách tính (ví dụ chỉ tiêu proxy và chỉ tiêu theo doanh thu bán chịu), năm gốc của chỉ số xu hướng hoặc khoảng năm của CAGR. Với chỉ tiêu phân khúc, kiểm tra cùng loại hoạt động, phạm vi phân khúc và quy tắc chọn hoặc tổng hợp kết quả đại diện. Sau đó nhóm theo `['industry_icb_l3', 'year', 'metric', 'peer_set_id']`. Trong thống kê phân khúc, dùng mã chỉ tiêu chuẩn làm `metric` và dùng `peer_set_id` để nhận diện loại hoạt động so sánh. Metadata ánh xạ kết quả từ mã kết hợp với `segment_id` sang đúng tập. [industry_specific_ratios.md](industry_specific_ratios.md)
    - Trong Pandas, chuẩn hóa các dạng mã ICB trống về cùng giá trị thiếu và dùng `groupby(["industry_icb_l3", "year", "metric", "peer_set_id"], dropna=False)` hoặc cơ chế tương đương. Chỉ cho phép khóa ICB trống sau khi đã kiểm tra điều kiện của mẫu cố định ở mục 2.3. Với tập toàn ngành, loại dòng có mã ICB chưa xác minh trước khi phân nhóm.
-2. **Lọc và kiểm tra trùng doanh nghiệp.** Chỉ dùng bản ghi `status = ok` có `value` dạng số hữu hạn và thuộc dữ liệu thực. Giữ số 0 và số âm hợp lệ theo điều kiện từng chỉ tiêu. Ô thiếu hoặc không hợp lệ giữ trống. Loại dữ liệu mô phỏng, kể cả mã `SIM_*`, khỏi benchmark thật.
+2. **Lọc và kiểm tra trùng doanh nghiệp.** Chỉ dùng bản ghi `status = ok` có `value` dạng số hữu hạn và thuộc dữ liệu thực. Giữ số 0 và số âm hợp lệ theo điều kiện từng chỉ tiêu. Ô thiếu hoặc không hợp lệ giữ trống. Loại dữ liệu mô phỏng, kể cả mã `SIM_*`, khỏi benchmark thật. Trong kiểm thử độc lập, được tính trên tập chỉ gồm dữ liệu mô phỏng đã gắn nhãn với peer_set_id riêng (ví dụ SIM_BENCH_ATO); không trộn với tập thực tế hoặc xuất vào báo cáo thực tế.
    - Mỗi `company_id` chỉ được tính một lần trong cùng khóa benchmark. Sau khi chọn đúng phạm vi, kỳ và phương pháp, giữ một bản ghi có nguồn xác minh. Nếu bản ghi trùng có số liệu bất nhất, đối chiếu BCTC hoặc phiên bản điều chỉnh. Loại khỏi tập và ghi cảnh báo nếu chưa xác định được bản ghi đại diện.
    - Khi một doanh nghiệp có nhiều phân khúc, chọn một đại diện theo quy tắc đã ghi hoặc tính lại từ tử số và mẫu số của các phân khúc cùng định nghĩa, đủ dữ liệu và không chồng lấn. `peer_count` là số doanh nghiệp duy nhất có kết quả hợp lệ sau bước này.
 3. **Tính thống kê phân vị trên số chưa làm tròn.** Chọn thống kê cần tính theo số doanh nghiệp hợp lệ ở bước 5.
@@ -83,14 +83,14 @@ Mỗi dòng benchmark ghi `peer_set_id`, `peer_count`, `industry_icb_l3` và quy
 
 ### 4.1. Quy tắc diễn giải theo 4 vùng phân vị (*Quartile Positioning*)
 
-Chỉ áp dụng bảng khi `peer_count >= 3` và có đủ hai tứ phân vị. Kèm cảnh báo cỡ mẫu nhỏ khi có 3–4 doanh nghiệp.
+Chỉ áp dụng bảng khi `peer_count >= 3` và có đủ hai tứ phân vị. Kèm cảnh báo cỡ mẫu nhỏ khi có 3–4 doanh nghiệp. Các vùng dùng ngưỡng phân vị nội suy, không khẳng định đúng 25% số doanh nghiệp hoặc thứ hạng cố định, nhất là khi mẫu nhỏ hoặc giá trị trùng.
 
 | Vùng phân vị | Điều kiện | Ý nghĩa vị thế tương đối |
 |---|---|---|
-| **Nhóm trên (`> Q3`)** | `value > industry_q3` | Thuộc nhóm 25% cao nhất trong mẫu so sánh |
+| **Nhóm trên (`> Q3`)** | `value > industry_q3` | Nằm trên ngưỡng Q3 của mẫu so sánh |
 | **Trên trung vị (`Median–Q3`)** | `industry_median <= value <= industry_q3` | Cao hơn hoặc bằng mức trung vị mẫu so sánh |
 | **Dưới trung vị (`Q1–Median`)** | `industry_q1 <= value < industry_median` | Thấp hơn mức trung vị mẫu so sánh |
-| **Nhóm dưới (`< Q1`)** | `value < industry_q1` | Thuộc nhóm 25% thấp nhất trong mẫu so sánh |
+| **Nhóm dưới (`< Q1`)** | `value < industry_q1` | Nằm dưới ngưỡng Q1 của mẫu so sánh |
 
 ### 4.2. Phân loại 3 nhóm chiều diễn giải chỉ tiêu
 

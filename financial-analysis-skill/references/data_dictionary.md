@@ -216,7 +216,7 @@ Ghi ngày chốt, nguồn và quy ước phạm vi cho từng biến. TEU là đ
 | industry_icb_l3 | Mã ngành đã xác minh | string | — | K |
 | metric | Mã chỉ tiêu ổn định, VD ROS, ROA, ROE, CCC, revenue_growth, ocf_growth | string | — | K |
 | value | Giá trị chỉ tiêu, trống nếu không tính hợp lệ | number | theo unit | K |
-| unit | Đơn vị kết quả: ratio, times, days, VND, ... (khác unit hệ số của Financials) | string | — | K |
+| unit | Đơn vị kết quả: ratio, times, days, money (giá trị chuẩn VND), VND, index, VND/share, VND/TEU, VND/ton, DWT/vessel, TEU/vessel (khác unit hệ số của Financials) | string | — | K |
 | industry_median | Trung vị của tập hợp các giá trị chỉ tiêu hợp lệ, cùng năm/phương pháp | number | theo unit | K |
 | industry_q1 | Tứ phân vị thứ nhất của tập hợp so sánh | number | theo unit | K |
 | industry_q3 | Tứ phân vị thứ ba của tập hợp so sánh | number | theo unit | K |
@@ -229,7 +229,7 @@ Ghi ngày chốt, nguồn và quy ước phạm vi cho từng biến. TEU là đ
 
 Nếu đầu ra là tỷ lệ, lưu giá trị dạng thập phân (0.12 = 12%); khi trình bày chênh lệch ratio phải đổi sang điểm phần trăm (0.04 = 4 điểm %). Với median, ghi rõ tập doanh nghiệp, phương pháp, phạm vi hợp nhất, có/không có doanh nghiệp đang phân tích trong mẫu; không tính nếu không còn quan sát hợp lệ. Nêu hạn chế nếu mẫu ít hoặc không đại diện toàn ngành. Tham chiếu quy tắc chi tiết trong [industry_benchmark.md](industry_benchmark.md).
 
-Các trường year, metric, value, unit, industry_median, peer_count, gap, source khớp schema đầu ra hiện có của `scripts/generate_report.py`.
+Các cột trong bảng trên tạo thành schema chuẩn của Ratio_Results; Industry_Benchmark có 12 cột như mục 12.1. K là trường thuộc cấu trúc đầu ra, không bắt buộc mọi ô có giá trị: để trống value/statistics/gap khi không hợp lệ, mã ICB khi chưa xác minh theo quy tắc mẫu cố định, warning khi không có cảnh báo. Mã not_comparable do bản thân phép tính không phù hợp không có value chuẩn; số học nếu cần chỉ trình bày riêng. Nếu chỉ thiếu tập benchmark, giữ value hợp lệ và status ok. Script phải được đối chiếu schema này khi triển khai.
 
 ## 10. Chuẩn hóa và kiểm soát chất lượng
 

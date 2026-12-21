@@ -153,7 +153,7 @@ Toàn bộ tên biến tuân thủ [data_dictionary.md](data_dictionary.md) (ch�
 - **Ý nghĩa kinh tế (ngành vận tải):** Nhiều tập đoàn cảng biển và vận tải sở hữu các công ty con khai thác cảng hoặc đội tàu với tỷ lệ sở hữu dưới 100% (phát sinh lợi ích cổ đông không kiểm soát — NCI). `ROE_PARENT` giúp đánh giá riêng hiệu quả sinh lời thực sự thuộc về cổ đông công ty mẹ.
 - **Ví dụ giả định:** `100 / 550 = 0.181818` (`18,18%`).
 - **Phương pháp diễn giải:** So sánh khoảng cách giữa `ROE` và `ROE_PARENT` để nhận diện mức độ đóng góp lợi nhuận của các công ty con có NCI lớn; không đánh đồng hai chỉ tiêu và không dùng `ROE_PARENT` thay thế `ROE` chuẩn trong mô hình DuPont mặc định.
-- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu đủ `net_income_parent`, `equity_parent_begin`, `equity_parent_end` cùng phạm vi hợp nhất và `avg_equity_parent > 0`. Nếu thiếu trường công ty mẹ (hoặc dùng BCTC riêng lẻ không tách phạm vi tương ứng) → `N/A` (`missing_input` hoặc `not_applicable` tùy bối cảnh).
+- **Điều kiện áp dụng & ngoại lệ:** Yêu cầu đủ `net_income_parent`, `equity_parent_begin`, `equity_parent_end` cùng phạm vi hợp nhất và `avg_equity_parent > 0`. Nếu thiếu trường công ty mẹ (hoặc dùng BCTC riêng lẻ không tách phạm vi tương ứng) → `N/A` (`missing_input` hoặc `not_applicable` tùy bối cảnh). Nếu vốn thuộc cổ đông mẹ đầu/cuối kỳ đổi dấu dù bình quân dương, áp dụng `not_comparable` như ROE: để trống value chuẩn, chỉ trình bày tỷ lệ số học riêng kèm cảnh báo, không đưa vào benchmark.
 
 ---
 
@@ -273,7 +273,7 @@ Giả sử `ROE` năm 2025 hoàn toàn giả định của 5 mã trong mẫu so 
 | Doanh thu hoặc mẫu số bắt buộc bằng `0` | Trả về `N/A` (để trống `value`) | `zero_denominator` | Ghi rõ tên biến mẫu số bằng `0`; không tự gán `0`. |
 | LNST âm, mẫu số hợp lệ dương (`revenue > 0`, `avg_assets > 0`, `avg_equity > 0`) | Giữ nguyên giá trị `ROS`, `ROA`, `ROE` âm | `ok` | Doanh nghiệp thua lỗ; giữ nguyên dấu âm khi phân tích xu hướng và so sánh. |
 | `avg_equity` (hoặc `avg_equity_parent`) âm hoặc bằng `0` | Trả về `N/A` cho `ROE` (hoặc `ROE_PARENT`) | `invalid_denominator` (nếu `< 0`) hoặc `zero_denominator` (nếu `= 0`) | Ghi rõ nguyên nhân VCSH bình quân âm/bằng 0; không diễn giải tỷ số dương cơ học khi cả LNST và VCSH cùng âm. |
-| VCSH đầu kỳ và cuối kỳ đổi dấu nhưng `avg_equity > 0` | Gắn cảnh báo; loại khỏi benchmark | `not_comparable` | Nếu hiển thị giá trị số học phải kèm cảnh báo riêng; không kết luận sinh lời tốt theo cách thông thường. |
+| VCSH đầu kỳ và cuối kỳ đổi dấu nhưng `avg_equity > 0` (áp dụng tương tự cho `ROE_PARENT` theo vốn của cổ đông mẹ) | Gắn cảnh báo; loại khỏi benchmark | `not_comparable` | Để trống value chuẩn. Nếu hiển thị giá trị số học phải ghi riêng ngoài bảng chuẩn, kèm cảnh báo; không kết luận sinh lời tốt theo cách thông thường. |
 | Thiếu số dư đầu kỳ (`assets_begin`, `equity_begin`...) | Trả về `N/A` cho `ROA`, `ROE`, `ROE_PARENT` | `missing_input` | Không thay số đầu kỳ thiếu bằng `0` hoặc lấy số cuối kỳ thay ngầm. |
 | Thiếu `ebitda` công bố | Chỉ tính `ebit + depreciation_amortization` khi đủ dữ liệu khấu hao trong kỳ; nếu vẫn thiếu → `N/A` | `ok` (nếu đủ) hoặc `missing_input` (nếu thiếu) | Ghi rõ phương pháp tính trong `source`/`warning`; không dùng hao mòn lũy kế. |
 | Thiếu các trường thuộc công ty mẹ (`net_income_parent`, `equity_parent_*`) | `ROE_PARENT = N/A` | `missing_input` (hoặc `not_applicable` với BCTC riêng lẻ) | Không tự động lấy `ROE` toàn doanh nghiệp điền vào `ROE_PARENT`. |

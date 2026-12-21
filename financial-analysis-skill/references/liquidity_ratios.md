@@ -202,7 +202,7 @@ Giả sử `current_ratio` năm 2025 hoàn toàn giả định của 5 mã (đã
 | Khác phạm vi BCTC (`consolidated` vs `separate`), khác ngày khóa sổ hoặc chưa quy đổi đơn vị | Không so sánh trực tiếp | `not_comparable` | Chuẩn hóa về cùng phạm vi, ngày báo cáo và đơn vị tiền tệ trước khi tính. |
 | Chỉ tiêu tính được hợp lệ nhưng thiếu dữ liệu nhóm so sánh | **Giữ nguyên `value` của chỉ tiêu**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` | Giữ `ok` cho bản thân chỉ tiêu | Ghi cảnh báo thiếu dữ liệu benchmark và `peer_count` vào cột `warning`. |
 
-### 8.2. Thứ tự ưu tiên xử lý trạng thái và kiểm tra chéo (`tests/test_ratios.py`)
+### 8.2. Thứ tự ưu tiên xử lý trạng thái và kiểm tra chéo (`tests/test_formulas.py`)
 
 1. **Thứ tự xử lý trạng thái nhất quán cho mã Python:**
    - **Bước 1 — Kiểm tra thiếu biến đầu vào bắt buộc (`missing_input`):** Nếu thiếu bất kỳ biến đầu vào nào cần cho chỉ tiêu (ví dụ thiếu `current_assets` hoặc `current_liabilities` cho `current_ratio` và `working_capital`; thiếu `inventory_end` cho `quick_ratio`; thiếu `cash` cho `cash_ratio`), trả về `N/A` với `status = missing_input` trước khi kiểm tra mẫu số bằng `0` hay dấu âm.

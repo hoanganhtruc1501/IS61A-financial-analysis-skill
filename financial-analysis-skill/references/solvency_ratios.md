@@ -206,7 +206,7 @@ Ca 2–8 dùng `SIM_SOLV_FULL` của Ca 1 làm nền. Khi đổi VCSH, điều c
 
 Kiểm tra thêm từ Ca 1 với nợ vay âm, tiền âm, một giá trị không hữu hạn và `assets_end = 0`, mỗi lần chỉ đổi trường được kiểm tra. Ba biến thể đầu dùng `invalid_input` cho chỉ tiêu chịu ảnh hưởng, còn tổng tài sản bằng 0 dùng `zero_denominator` cho chỉ tiêu chia tổng tài sản. Thử riêng các số 0 hợp lệ của `total_debt` và `cash`, cùng trường hợp `interest_expense` âm để xác nhận quy tắc mẫu số.
 
-Khi triển khai các ca này trong bộ kiểm thử, thêm dữ liệu `SIM_SOLV_FULL` và biến thể vào `tests/sample_data.xlsx`, ghi kết quả kỳ vọng trong `tests/expected_results.xlsx`, và đối chiếu bằng `tests/test_ratios.py`. Giữ `SIM_A` hiện có. Mục này mô tả dữ liệu thử và kết quả cần kiểm tra.
+Khi triển khai các ca này trong bộ kiểm thử, thêm dữ liệu `SIM_SOLV_FULL` và biến thể vào `tests/sample_data.xlsx`, ghi kết quả kỳ vọng trong `tests/expected_results.xlsx`, và đối chiếu bằng `tests/test_formulas.py`. Giữ `SIM_A` hiện có. Mục này mô tả dữ liệu thử và kết quả cần kiểm tra.
 
 ## 9. Định dạng đầu ra `Ratio_Results`
 

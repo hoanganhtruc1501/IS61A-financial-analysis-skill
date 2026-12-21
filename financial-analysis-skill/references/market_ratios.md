@@ -143,7 +143,7 @@ TMS giả định thấp hơn trung vị mẫu **`−2 lần`** (`gap = 10 − 1
 | `eps < 0` khi tính `PE` hoặc `bv_equity < 0` khi tính `PB` | `invalid_denominator`. **Riêng mã `EPS`:** vẫn giữ giá trị `eps` âm (`status = ok`) nếu là số EPS công bố hợp lệ. |
 | Không có doanh nghiệp so sánh hợp lệ | Giữ nguyên `value` và `status = ok`, ghi `peer_count = 0`, để trống median/Q1/Q3/`gap` và nêu lý do trong `warning`. |
 
-### 7.2. Các ca kiểm thử bắt buộc (`tests/test_ratios.py`)
+### 7.2. Các ca kiểm thử bắt buộc (`tests/test_formulas.py`)
 
 | Ca | Tình huống và dữ liệu kiểm thử | Kết quả kỳ vọng |
 |---|---|---|

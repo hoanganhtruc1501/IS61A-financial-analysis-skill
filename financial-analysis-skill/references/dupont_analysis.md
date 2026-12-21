@@ -183,11 +183,11 @@ TMS giả định cao hơn trung vị mẫu **`+2 điểm phần trăm`** (`gap 
 | Mẫu số bình quân âm (`avg_assets < 0`, `avg_equity < 0`, hoặc `revenue < 0` ở mẫu số `ROS`) | `invalid_denominator` (riêng `EM`: `avg_equity` âm → `invalid_denominator`; `avg_assets` âm → `invalid_input`). `ROA` trực tiếp vẫn được tính khi `net_income` là giá trị hữu hạn và `avg_assets > 0`; nếu `net_income` âm, giữ nguyên `ROA` âm. |
 | Mẫu số bình quân bằng `0`, số dư hợp lệ (`avg_assets = 0`, `avg_equity = 0`, hoặc `revenue = 0`) | `zero_denominator` (riêng `EM`: `avg_equity = 0` → `zero_denominator`; `avg_assets = 0` → `invalid_input`). Với `revenue = 0`, `ROS` và `ROE_DUPONT` trả về `N/A`; `ROA` trực tiếp vẫn tính nếu `net_income` hữu hạn và `avg_assets > 0`. |
 | Bình quân dương nhưng có số dư thành phần âm bất thường (ví dụ `assets_begin < 0` hoặc `assets_end < 0` khi `avg_assets > 0`) | `invalid_input`. Kiểm tra theo quy tắc hiệu quả hoạt động trước khi xuất hoặc benchmark; không để lỗi của DuPont làm mất kết quả `ROA` trực tiếp hợp lệ. |
-| VCSH đầu/cuối kỳ đổi dấu dù `avg_equity > 0` | Giữ kết quả số học nếu được phép kèm cảnh báo; **loại `ROE`, `EM` và `ROE_DUPONT` khỏi benchmark** với `not_comparable` theo `financial_formulas.md` D.3. Không diễn giải cơ học `ROE` dương là sinh lời tốt. |
+| VCSH đầu/cuối kỳ đổi dấu dù `avg_equity > 0` | Để trống value chuẩn; nếu cần trình bày kết quả số học thì ghi riêng ngoài bảng chuẩn kèm cảnh báo; **loại `ROE`, `EM` và `ROE_DUPONT` khỏi benchmark** với `not_comparable` theo `financial_formulas.md` D.3. Không diễn giải cơ học `ROE` dương là sinh lời tốt. |
 | Thành phần của `ROE_DUPONT` không hợp lệ (`ROS`, `ATO` hoặc `EM` lỗi) | `ROE_DUPONT` phải trả về `N/A` và **kế thừa trạng thái lỗi theo thứ tự ưu tiên đã quy định**. |
 | Dữ liệu đạt điều kiện (bao gồm `net_income < 0` với mẫu số hợp lệ dương) | `ok`. Giữ nguyên dấu âm cho `ROS`, `ROA`, `ROE`, `ROE_DUPONT`. |
 
-### 7.2. Các ca kiểm thử bắt buộc (`tests/test_ratios.py`)
+### 7.2. Các ca kiểm thử bắt buộc (`tests/test_formulas.py`)
 
 Ca 2–9 dùng lại dữ liệu `SIM_DUPONT_FULL` của Ca 1 làm nền và chỉ thay đổi các trường được nêu.
 
@@ -203,7 +203,7 @@ Ca 2–9 dùng lại dữ liệu `SIM_DUPONT_FULL` của Ca 1 làm nền và ch�
 | 8 | Kiểm tra nhân chưa làm tròn | `math.isclose(ROE, ROS * ATO * EM, rel_tol=1e-10, abs_tol=1e-10)` trả về `True`. |
 | 9 | Doanh thu âm (`revenue < 0`, ví dụ `-1200`) | `ROS`: `invalid_denominator`; `ATO`: `invalid_input` (nếu `avg_assets` hợp lệ); `ROE_DUPONT`: `N/A` (kế thừa trạng thái lỗi theo thứ tự ưu tiên); `ROA` (khi `net_income` hữu hạn và `avg_assets > 0`) và `ROE` trực tiếp vẫn tính nếu dữ liệu riêng của chúng hợp lệ. |
 
-Khi triển khai tự động, bổ sung `SIM_DUPONT_FULL` vào `tests/sample_data.xlsx`, kết quả kỳ vọng vào `tests/expected_results.xlsx` và đối chiếu bằng `tests/test_ratios.py`. Giữ nguyên dữ liệu `SIM_A` hiện có.
+Khi triển khai tự động, bổ sung `SIM_DUPONT_FULL` vào `tests/sample_data.xlsx`, kết quả kỳ vọng vào `tests/expected_results.xlsx` và đối chiếu bằng `tests/test_formulas.py`. Giữ nguyên dữ liệu `SIM_A` hiện có.
 
 ---
 

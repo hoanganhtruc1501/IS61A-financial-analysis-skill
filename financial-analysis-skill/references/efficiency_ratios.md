@@ -240,7 +240,7 @@ Sắp xếp theo thứ tự tăng dần: `0,60` (`VSC`), `0,70` (`GMD`), `0,80` 
 | Khác phạm vi BCTC (`consolidated` vs `separate`), khác độ dài kỳ kế toán hoặc chưa quy đổi đơn vị | Không so sánh trực tiếp | `not_comparable` | Chuẩn hóa về cùng phạm vi, độ dài kỳ và đơn vị tiền tệ trước khi tính. |
 | Chỉ tiêu tính được hợp lệ nhưng thiếu dữ liệu nhóm so sánh | **Giữ nguyên `value` của chỉ tiêu**; để trống `industry_median`, `industry_q1`, `industry_q3`, `gap` | Giữ `ok` cho bản thân chỉ tiêu | Ghi cảnh báo thiếu dữ liệu benchmark và `peer_count` vào cột `warning`. |
 
-### 8.2. Kiểm tra chéo trên dữ liệu hợp lệ (`tests/test_ratios.py`)
+### 8.2. Kiểm tra chéo trên dữ liệu hợp lệ (`tests/test_formulas.py`)
 
 Khi triển khai kiểm thử tự động trên dữ liệu hợp lệ (chưa làm tròn), đảm bảo các đẳng thức sau thỏa mãn trong ngưỡng sai số dấu phẩy động (`rel_tol = 1e-10`):
 - `math.isclose(ROA, ROS * ATO, rel_tol=1e-10)`
