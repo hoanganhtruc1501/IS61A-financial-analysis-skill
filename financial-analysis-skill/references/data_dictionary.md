@@ -2,7 +2,7 @@
 
 **Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
 **Phạm vi:** Ngành vận tải, cảng biển và logistics; giai đoạn 2021–2025  
-**Phiên bản schema:** 1.0 — 15/12/2026  
+**Phiên bản schema:** 1.0 (giữ nguyên tên biến); tài liệu cập nhật 21/12/2026  
 **Mục đích:** Chuẩn hóa đầu vào cho Skill phân tích tài chính, tính chỉ tiêu, DuPont, so sánh cùng ngành và hồi quy; bảo đảm truy xuất nguồn và kiểm chứng kết quả.
 
 Tài liệu này là quy ước dữ liệu dùng chung, không phải bộ dữ liệu tài chính thực tế. Các công thức và chính sách phân tích chi tiết nằm trong các tệp khác của `references/`.
@@ -31,13 +31,13 @@ Dữ liệu lưu dạng Excel (.xlsx) hoặc CSV UTF-8. Tên biến bằng tiế
 | Bảng/sheet | Một dòng biểu diễn | Khóa nghiệp vụ |
 |---|---|---|
 | Financials | Một doanh nghiệp trong một năm tài chính | company_id + year (sau khi chọn phạm vi BCTC và phiên bản dữ liệu) |
-| Market_Monthly (mở rộng) | Một cổ phiếu trong một tháng | company_id + period_month |
-| Transport_Operations (mở rộng) | Một doanh nghiệp, một năm, một phân khúc hoạt động | company_id + year + segment_id |
-| Sources (mở rộng) | Nguồn của một biến thuộc một bản ghi | dataset + record_key + field_name |
+| Market_Monthly | Một cổ phiếu trong một tháng | company_id + period_month |
+| Transport_Operations | Một doanh nghiệp, một năm, một phân khúc hoạt động | company_id + year + segment_id |
+| Sources | Nguồn của một biến thuộc một bản ghi | dataset + record_key + field_name |
 | Ratio_Results (đầu ra) | Một chỉ tiêu của một doanh nghiệp trong một năm | company_id + year + metric |
 | Industry_Benchmark (đầu ra) | Thống kê một chỉ tiêu cho một tập so sánh trong một năm | year + industry_icb_l3 + metric + peer_set_id |
 
-Các sheet mở rộng là đặc tả dùng khi thu thập thêm dữ liệu, chưa phải các sheet đã được tạo trong mẫu Excel hiện có.
+Các sheet Market_Monthly, Transport_Operations và Sources đã có trong workbook mở rộng. Header không đồng nghĩa dữ liệu đã được thu thập đầy đủ; xem bảng cấu trúc tại mục 12.
 
 ### Mức độ bắt buộc
 
@@ -243,7 +243,7 @@ Các trường year, metric, value, unit, industry_median, peer_count, gap, sour
 6. **Số dư bình quân:** sử dụng (đầu kỳ + cuối kỳ)/2 khi công thức yêu cầu; nếu thiếu đầu kỳ, không dùng cuối kỳ thay thế trừ khi quy tắc riêng được công bố và kết quả được đánh dấu. So sánh số dư đầu kỳ với cuối kỳ trước, lưu lý do nếu có điều chỉnh.
 7. **Đối chiếu:** assets_end ≈ total_liabilities + equity_end; current_assets + non_current_assets ≈ assets_end; current_liabilities + non_current_liabilities ≈ total_liabilities; gross_profit ≈ revenue - cogs. Nếu đủ thông tin, kiểm tra net_cash_flow ≈ CFO + CFI + CFF và cash_end ≈ cash_begin + net_cash_flow + fx_effect_on_cash. Chênh lệch do làm tròn ghi theo đơn vị nguồn; không tự sửa số.
 8. **Mẫu số:** mẫu số bằng 0 hoặc thiếu => N/A và warning; VCSH âm => đánh dấu ROE không có ý nghĩa so sánh thông thường, không coi ROE dương là hiệu quả nếu cả lợi nhuận và VCSH đều âm. Các trường hợp mẫu số âm khác xử lý theo tài liệu công thức.
-9. **Khoản mục thay thế:** DSO ưu tiên doanh thu bán chịu nếu có và cùng phạm vi với phải thu; DPO ưu tiên mua chịu nếu có và cùng phạm vi với phải trả. Nếu sử dụng doanh thu thuần hoặc giá vốn làm đại diện, ghi proxy và áp dụng cùng phương pháp khi so sánh. Không tính CCC khác phương pháp như thể tương đương.
+9. **Khoản mục thay thế:** DSO và DPO chuẩn dùng doanh thu thuần và giá vốn làm proxy thống nhất cho so sánh. Nếu có số bán chịu/mua chịu công bố, tính riêng DSO_CREDIT, DPO_CREDIT, CCC_CREDIT và vòng quay CREDIT theo financial_formulas.md; không thay thế mã proxy, không ghép hai hệ tính.
 10. **Kiểm soát nguồn:** chỉ dùng dữ liệu công khai được phép; không lưu dữ liệu cá nhân hay dữ liệu nội bộ chưa công bố trong repo. Ghi đầy đủ nguồn, năm, trang và phép biến đổi; báo cáo cả kết quả bất lợi và cảnh báo.
 
 ## 11. Ví dụ sử dụng và kiểm thử
@@ -268,7 +268,44 @@ Các giá trị trên đối chiếu với `tests/expected_results.xlsx`. Đây 
 
 ## 12. Tích hợp vào Skill và tài liệu tham chiếu
 
-- Mẫu hiện tại: [input_template.xlsx](../assets/input_template.xlsx) có 13 trường: company_id, industry_icb_l3, year, currency, unit, source, revenue, net_income, operating_cash_flow, assets_begin, assets_end, equity_begin, equity_end. Từ điển giữ nguyên các tên này; bổ sung metadata và trường nghiệp vụ khi mở rộng mẫu, không thay tên biến cũ.
+### 12.1. Cấu trúc workbook hiện hành (đã đối chiếu trực tiếp)
+
+Mẫu [input_template.xlsx](../assets/input_template.xlsx), commit [2e2ca8e](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/2e2ca8ee21e8ad75cf9e2422d17989877b9aef46), gồm 9 sheet. Financials đã mở rộng từ 13 lên **74 cột**; giữ nguyên 13 cột đầu, không đổi ý nghĩa tên biến. Formula_Index có 63 dòng công thức (không tính header). Đây là mẫu nhập và danh mục tham chiếu, không phải dữ liệu thực đã hoàn thành.
+
+| Sheet | Số cột | Vai trò/khóa |
+|---|---:|---|
+| Financials | 74 | company_id + year; 30 dòng mẫu cho 5 DN × 2020–2025 (2020 hỗ trợ kỳ trước) |
+| Source | 2 | field, note — hướng dẫn nguồn, không phải bảng truy vết chi tiết |
+| Market_Monthly | 10 | company_id + period_month; 305 dòng mẫu (12/2020–12/2025 cho 5 mã) |
+| Transport_Operations | 20 | company_id + year + segment_id; nhập segment_id đã xác minh trước khi tính |
+| Sources | 10 | dataset + record_key + field_name |
+| Ratio_Results | 15 | company_id + year + metric |
+| Industry_Benchmark | 12 | year + industry_icb_l3 + metric + peer_set_id |
+| Field_Dictionary | 9 | sheet + field; danh mục trường và định nghĩa |
+| Formula_Index | 9 | metric; 63 công thức tham chiếu |
+
+**Financials — 74 cột theo đúng thứ tự workbook:**
+
+- 1–13: company_id, industry_icb_l3, year, currency, unit, source, revenue, net_income, operating_cash_flow, assets_begin, assets_end, equity_begin, equity_end.
+- 14–24: company_name, industry_name, industry_icb_l3_raw, icb_version, classification_source, period_start, period_end, statement_scope, audited, audit_opinion, restated.
+- 25–39: credit_sales, purchases, cogs, gross_profit, selling_expenses, admin_expenses, financial_revenue, financial_expenses, interest_expense, profit_before_tax, income_tax, net_income_parent, ebit, depreciation_amortization, ebitda.
+- 40–60: current_assets, non_current_assets, cash, short_term_investments, inventory_begin, inventory_end, receivables_begin, receivables_end, payables_begin, payables_end, net_ppe_begin, net_ppe_end, total_liabilities, current_liabilities, non_current_liabilities, short_term_debt, long_term_debt, total_debt, lease_liabilities, equity_parent_begin, equity_parent_end.
+- 61–68: investing_cash_flow, financing_cash_flow, capex, dividends_paid, net_cash_flow, cash_begin, cash_end, fx_effect_on_cash.
+- 69–74: price_date, stock_price, shares_outstanding, weighted_average_shares, eps, market_cap.
+
+**Các sheet còn lại — header chính xác:**
+
+- Market_Monthly: company_id, period_month, price_date, adjusted_close, stock_return, market_index_id, market_return, risk_free_rate_annual, risk_free_rate, source.
+- Transport_Operations: company_id, year, period_end, statement_scope, currency, unit, segment_id, segment_name, segment_revenue, segment_profit, port_throughput_teu, port_capacity_teu, shipping_volume_teu, cargo_volume_ton, fleet_vessels, fleet_capacity_dwt, fleet_capacity_teu, fuel_expense, warehouse_area_m2, source.
+- Sources: dataset, record_key, field_name, source_url, source_page, access_date, original_value, original_unit, transformation, note.
+- Ratio_Results: company_id, year, industry_icb_l3, metric, value, unit, industry_median, industry_q1, industry_q3, peer_count, peer_set_id, gap, status, warning, source.
+- Industry_Benchmark: year, industry_icb_l3, metric, peer_set_id, unit, industry_median, industry_q1, industry_q3, peer_count, status, warning, source.
+- Field_Dictionary: sheet, group, field, label_vi, data_type, unit, level, source, definition.
+- Formula_Index: group, metric, name_vi_en, formula, unit, meaning, condition, example_simulated, reference.
+
+Đối với mẫu cố định chưa xác minh đủ ICB, cho phép khóa ICB trống tạm thời trong benchmark theo industry_benchmark.md; không tự gán mã, giữ mã đã xác minh của từng bản ghi. Quy tắc peer_count: 0 không thống kê; 1–2 chỉ median và gap hợp lệ, Q1/Q3 trống; 3–4 đủ thống kê kèm cảnh báo cỡ mẫu; từ 5 trở lên đủ thống kê. Không đổi status ok của chỉ tiêu hợp lệ chỉ vì thiếu benchmark. Bảng tháng giữ riêng dữ liệu CAPM, không nhét alpha/beta vào 63 công thức chuẩn hoặc tự thêm cột Ratio_Results; kết quả mô hình xuất riêng theo regression_guidelines.md.
+
+### 12.2. Tài liệu tham chiếu
 - [financial_formulas.md](financial_formulas.md): chỉ tiêu, công thức và đơn vị.
 - [ratio_interpretation.md](ratio_interpretation.md): phương pháp diễn giải.
 - [regression_guidelines.md](regression_guidelines.md): mô hình, biến và kiểm định.
