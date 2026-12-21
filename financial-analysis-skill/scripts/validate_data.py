@@ -134,6 +134,8 @@ TRANSPORT_MONEY_FIELDS: List[str] = [
 ]
 
 PERIOD_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+MIN_PERIOD_MONTH = "2020-12"
+MAX_PERIOD_MONTH = "2025-12"
 
 
 @dataclass
@@ -291,8 +293,19 @@ def _check_tie_out(
 def validate_workbook(
     workbook_path: str | Path,
     strict_required_sheets: bool = True,
+    mode: str = "data",
 ) -> ValidationResult:
-    """Validate and normalize IS61A workbook without modifying the source file."""
+    """Validate and normalize IS61A workbook without modifying the source file.
+
+    Args:
+        workbook_path: Path to the input .xlsx workbook.
+        strict_required_sheets: If True, missing sheets raise ERROR.
+        mode: "data" (default, strict on required fields) or "template"
+            (structure-only check where empty template rows emit WARNING).
+    """
+    if mode not in {"data", "template"}:
+        raise ValueError(f"mode không hợp lệ: {mode!r}. Chỉ chấp nhận 'data' hoặc 'template'.")
+
     path = Path(workbook_path)
     issues: List[ValidationIssue] = []
 
@@ -351,7 +364,6 @@ def validate_workbook(
 
         data_rows = [list(r[: len(raw_hdr)]) for r in rows_iter]
         df = pd.DataFrame(data_rows, columns=raw_hdr)
-        # Keep only expected columns that exist, preserving exact expected order where possible
         present_cols = [c for c in exp_hdr if c in df.columns] + [c for c in df.columns if c not in exp_hdr]
         df = df[present_cols]
         sheets_raw[sh] = _drop_empty_rows(df)
@@ -365,6 +377,7 @@ def validate_workbook(
             sheets=sheets_raw,
             issues=issues,
             summary={
+                "mode": mode,
                 "errors": len([i for i in issues if i.severity == "ERROR"]),
                 "warnings": len([i for i in issues if i.severity == "WARNING"]),
                 "fatal_stop": True,
@@ -372,13 +385,21 @@ def validate_workbook(
         )
 
     norm_sheets: Dict[str, pd.DataFrame] = {k: v.copy() for k, v in sheets_raw.items()}
+    missing_meta_sev = "ERROR" if mode == "data" else "WARNING"
 
     # 2. Validate Financials (74 cols)
     df_fin = norm_sheets["Financials"]
+    df_fin["_original_unit"] = None
+    df_fin["_unit_normalized"] = False
     seen_fin_keys: set[Tuple[str, int]] = set()
     scopes_by_company: Dict[str, set[str]] = {}
     currencies_by_company: Dict[str, set[str]] = {}
     years_by_company: Dict[str, set[int]] = {}
+    valid_record_keys: Dict[str, set[str]] = {
+        "Financials": set(),
+        "Market_Monthly": set(),
+        "Transport_Operations": set(),
+    }
 
     for idx, row in df_fin.iterrows():
         cid = "" if _is_blank(row.get("company_id")) else str(row["company_id"]).strip().upper()
@@ -402,6 +423,8 @@ def validate_workbook(
 
         df_fin.at[idx, "company_id"] = cid
         row_key = f"{cid}-{yr_val if yr_val is not None else 'NA'}"
+        if yr_val is not None:
+            valid_record_keys["Financials"].add(row_key)
 
         if cid.startswith("SIM_"):
             _add_issue(issues, "WARNING", "SIMULATED_DATA_IN_REAL_SHEET", "Financials", row_key, "company_id", "Phát hiện mã mô phỏng SIM_* trong sheet Financials.")
@@ -423,7 +446,7 @@ def validate_workbook(
         # Currency
         curr = row.get("currency")
         if _is_blank(curr):
-            _add_issue(issues, "ERROR", "MISSING_CURRENCY", "Financials", row_key, "currency", "Thiếu currency trong Financials.")
+            _add_issue(issues, missing_meta_sev, "MISSING_CURRENCY", "Financials", row_key, "currency", "Thiếu currency trong Financials.")
             curr_norm = ""
         else:
             curr_norm = str(curr).strip().upper()
@@ -435,14 +458,14 @@ def validate_workbook(
         # Unit multiplier (blocking if invalid)
         unit_val: Optional[int] = None
         if _is_blank(row.get("unit")):
-            _add_issue(issues, "ERROR", "MISSING_UNIT", "Financials", row_key, "unit", "Thiếu unit trong Financials.")
+            _add_issue(issues, missing_meta_sev, "MISSING_UNIT", "Financials", row_key, "unit", "Thiếu unit trong Financials.")
         else:
             f_u, err_u = _to_finite_float(row.get("unit"))
             if err_u or f_u is None or int(f_u) not in VALID_UNITS or float(f_u) != int(f_u):
                 _add_issue(issues, "ERROR", "INVALID_UNIT", "Financials", row_key, "unit", f"unit không hợp lệ ({row.get('unit')!r}); chỉ nhận {VALID_UNITS}.")
             else:
                 unit_val = int(f_u)
-                df_fin.at[idx, "unit"] = unit_val
+                df_fin.at[idx, "_original_unit"] = unit_val
 
         # Statement scope
         scope = row.get("statement_scope")
@@ -460,13 +483,19 @@ def validate_workbook(
         if _is_blank(row.get("source")):
             _add_issue(issues, "WARNING", "MISSING_SOURCE", "Financials", row_key, "source", "Thiếu nguồn chính trong Financials.")
 
-        # Dates & booleans
+        # Dates & booleans + check year vs period_end
         for dcol in ("period_start", "period_end", "price_date"):
             d_norm, d_err = _normalize_date_str(row.get(dcol))
             if d_err:
                 _add_issue(issues, "WARNING", "INVALID_DATE", "Financials", row_key, dcol, f"Ngày không hợp lệ ở {dcol}: {row.get(dcol)!r}.")
             elif d_norm is not None:
                 df_fin.at[idx, dcol] = d_norm
+                if dcol == "period_end" and yr_val is not None and not d_norm.startswith(f"{yr_val}-"):
+                    _add_issue(
+                        issues, "WARNING", "YEAR_PERIOD_END_MISMATCH", "Financials", row_key, "period_end",
+                        f"year={yr_val} không khớp với năm của period_end={d_norm}.",
+                        affected_metrics="time_series_comparability",
+                    )
 
         for bcol in ("audited", "restated"):
             b_val, b_err = _to_bool_or_none(row.get(bcol))
@@ -475,24 +504,30 @@ def validate_workbook(
             elif b_val is not None:
                 df_fin.at[idx, bcol] = b_val
 
-        # Normalize money fields once using `unit`
+        # Normalize money fields once using `unit`, then reset unit=1 to prevent double scaling
         parsed_money: Dict[str, Optional[float]] = {}
+        mult = float(unit_val) if unit_val is not None else 1.0
         for mcol in FINANCIALS_MONEY_FIELDS:
             raw_v = row.get(mcol)
             fval, err_kind = _to_finite_float(raw_v)
             if err_kind is None and fval is not None:
-                mult = float(unit_val) if unit_val is not None else 1.0
                 norm_v = fval * mult
                 df_fin.at[idx, mcol] = norm_v
                 parsed_money[mcol] = norm_v
             else:
                 parsed_money[mcol] = None
+                # Replace invalid non-blank strings/bools/inf with None so downstream ratios don't crash
                 if err_kind in {"non_finite", "parse_error", "bool_not_number"}:
+                    df_fin.at[idx, mcol] = None
                     _add_issue(
                         issues, "WARNING", "INVALID_NUMERIC_INPUT", "Financials", row_key, mcol,
-                        f"Giá trị không hợp lệ ({err_kind}) tại {mcol}: {raw_v!r} (status gợi ý: invalid_input).",
+                        f"Giá trị không hợp lệ ({err_kind}) tại {mcol}: {raw_v!r}; đã đặt None trong dữ liệu chuẩn hóa (status gợi ý: invalid_input).",
                         affected_metrics=mcol,
                     )
+
+        if unit_val is not None:
+            df_fin.at[idx, "unit"] = 1
+            df_fin.at[idx, "_unit_normalized"] = True
 
         # Non-scaled market numeric fields
         for ncol in FINANCIALS_NON_SCALED_NUMERIC:
@@ -503,7 +538,12 @@ def validate_workbook(
                     _add_issue(issues, "WARNING", "NON_INTEGER_SHARES", "Financials", row_key, ncol, f"shares_outstanding có phần lẻ: {raw_v!r}.", "market_cap,PB")
                 df_fin.at[idx, ncol] = fval
             elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
-                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Financials", row_key, ncol, f"Giá trị không hợp lệ tại {ncol}: {raw_v!r}.", "EPS,market_cap,PE,PB")
+                df_fin.at[idx, ncol] = None
+                _add_issue(
+                    issues, "WARNING", "INVALID_NUMERIC_INPUT", "Financials", row_key, ncol,
+                    f"Giá trị không hợp lệ tại {ncol}: {raw_v!r}; đã đặt None trong dữ liệu chuẩn hóa.",
+                    affected_metrics="EPS,market_cap,PE,PB",
+                )
 
         # Sign & range warnings (non-blocking)
         capex_v = parsed_money.get("capex")
@@ -601,6 +641,13 @@ def validate_workbook(
             _add_issue(issues, "ERROR", "INVALID_PERIOD_MONTH", "Market_Monthly", row_key, "period_month", f"period_month sai định dạng YYYY-MM: {pm!r}.")
         else:
             df_mkt.at[idx, "period_month"] = pm
+            valid_record_keys["Market_Monthly"].add(row_key)
+            if pm < MIN_PERIOD_MONTH or pm > MAX_PERIOD_MONTH:
+                _add_issue(
+                    issues, "WARNING", "PERIOD_MONTH_OUT_OF_RANGE", "Market_Monthly", row_key, "period_month",
+                    f"period_month={pm} ngoài phạm vi nghiên cứu {MIN_PERIOD_MONTH} đến {MAX_PERIOD_MONTH}.",
+                    affected_metrics="CAPM",
+                )
             key = (cid, pm)
             if key in seen_mkt_keys:
                 _add_issue(issues, "ERROR", "DUPLICATE_KEY", "Market_Monthly", row_key, "company_id+period_month", f"Trùng khóa Market_Monthly: {key}.")
@@ -611,6 +658,12 @@ def validate_workbook(
             _add_issue(issues, "WARNING", "INVALID_DATE", "Market_Monthly", row_key, "price_date", f"Ngày không hợp lệ: {row.get('price_date')!r}.", "CAPM")
         elif d_norm is not None:
             df_mkt.at[idx, "price_date"] = d_norm
+            if pm and PERIOD_MONTH_RE.match(pm) and not d_norm.startswith(pm):
+                _add_issue(
+                    issues, "WARNING", "PRICE_DATE_MONTH_MISMATCH", "Market_Monthly", row_key, "price_date",
+                    f"price_date={d_norm} không khớp tháng period_month={pm}.",
+                    affected_metrics="CAPM",
+                )
 
         for ncol in ("adjusted_close", "stock_return", "market_return", "risk_free_rate_annual", "risk_free_rate"):
             raw_v = row.get(ncol)
@@ -620,7 +673,12 @@ def validate_workbook(
                 if ncol == "adjusted_close" and fval <= 0:
                     _add_issue(issues, "WARNING", "NON_POSITIVE_PRICE", "Market_Monthly", row_key, ncol, "adjusted_close <= 0.", "CAPM")
             elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
-                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Market_Monthly", row_key, ncol, f"Giá trị không hợp lệ tại {ncol}: {raw_v!r}.", "CAPM")
+                df_mkt.at[idx, ncol] = None
+                _add_issue(
+                    issues, "WARNING", "INVALID_NUMERIC_INPUT", "Market_Monthly", row_key, ncol,
+                    f"Giá trị không hợp lệ tại {ncol}: {raw_v!r}; đã đặt None.",
+                    affected_metrics="CAPM",
+                )
 
         has_any_mkt_data = any(not _is_blank(row.get(c)) for c in ("adjusted_close", "stock_return", "market_return", "risk_free_rate"))
         if has_any_mkt_data and _is_blank(row.get("source")):
@@ -628,6 +686,8 @@ def validate_workbook(
 
     # 4. Validate Transport_Operations (20 cols)
     df_to = norm_sheets["Transport_Operations"]
+    df_to["_original_unit"] = None
+    df_to["_unit_normalized"] = False
     seen_to_keys: set[Tuple[str, int, str]] = set()
     for idx, row in df_to.iterrows():
         cid = "" if _is_blank(row.get("company_id")) else str(row["company_id"]).strip().upper()
@@ -648,10 +708,11 @@ def validate_workbook(
             not _is_blank(row.get(c))
             for c in ("segment_revenue", "segment_profit", "port_throughput_teu", "port_capacity_teu", "shipping_volume_teu", "cargo_volume_ton", "fleet_vessels", "fuel_expense")
         )
-        if has_seg_data and not seg:
-            _add_issue(issues, "ERROR", "MISSING_KEY", "Transport_Operations", row_key, "segment_id", "Có dữ liệu phân khúc nhưng thiếu segment_id (khóa chính).")
+        if has_seg_data and not (cid and yr_val is not None and seg):
+            _add_issue(issues, "ERROR", "MISSING_KEY", "Transport_Operations", row_key, "company_id+year+segment_id", "Dòng phân khúc có dữ liệu nhưng thiếu khóa đầy đủ (company_id, year, segment_id).")
 
         if cid and yr_val is not None and seg:
+            valid_record_keys["Transport_Operations"].add(row_key)
             key = (cid, yr_val, seg)
             if key in seen_to_keys:
                 _add_issue(issues, "ERROR", "DUPLICATE_KEY", "Transport_Operations", row_key, "company_id+year+segment_id", f"Trùng khóa phân khúc: {key}.")
@@ -673,7 +734,7 @@ def validate_workbook(
                 _add_issue(issues, "ERROR", "INVALID_UNIT", "Transport_Operations", row_key, "unit", f"unit phân khúc không hợp lệ: {row.get('unit')!r}.")
             else:
                 unit_val = int(f_u)
-                df_to.at[idx, "unit"] = unit_val
+                df_to.at[idx, "_original_unit"] = unit_val
         elif has_seg_data:
             _add_issue(issues, "ERROR", "MISSING_UNIT", "Transport_Operations", row_key, "unit", "Thiếu unit ở dòng phân khúc có dữ liệu tiền.")
 
@@ -682,17 +743,27 @@ def validate_workbook(
             _add_issue(issues, "WARNING", "INVALID_DATE", "Transport_Operations", row_key, "period_end", f"Ngày không hợp lệ: {row.get('period_end')!r}.")
         elif d_norm is not None:
             df_to.at[idx, "period_end"] = d_norm
+            if yr_val is not None and not d_norm.startswith(f"{yr_val}-"):
+                _add_issue(
+                    issues, "WARNING", "YEAR_PERIOD_END_MISMATCH", "Transport_Operations", row_key, "period_end",
+                    f"year={yr_val} không khớp năm của period_end={d_norm}.",
+                )
 
+        mult = float(unit_val) if unit_val is not None else 1.0
         for mcol in TRANSPORT_MONEY_FIELDS:
             raw_v = row.get(mcol)
             fval, err_kind = _to_finite_float(raw_v)
             if err_kind is None and fval is not None:
-                mult = float(unit_val) if unit_val is not None else 1.0
                 df_to.at[idx, mcol] = fval * mult
                 if mcol == "fuel_expense" and fval < 0:
                     _add_issue(issues, "WARNING", "NEGATIVE_FUEL_EXPENSE", "Transport_Operations", row_key, mcol, "fuel_expense âm (status gợi ý: invalid_input).", "fuel_cost_ratio")
             elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
-                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Transport_Operations", row_key, mcol, f"Giá trị không hợp lệ tại {mcol}: {raw_v!r}.", "industry_specific_ratios")
+                df_to.at[idx, mcol] = None
+                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Transport_Operations", row_key, mcol, f"Giá trị không hợp lệ tại {mcol}: {raw_v!r}; đã đặt None.", "industry_specific_ratios")
+
+        if unit_val is not None:
+            df_to.at[idx, "unit"] = 1
+            df_to.at[idx, "_unit_normalized"] = True
 
         for ocol in ("port_throughput_teu", "port_capacity_teu", "shipping_volume_teu", "cargo_volume_ton", "fleet_vessels", "fleet_capacity_dwt", "fleet_capacity_teu", "warehouse_area_m2"):
             raw_v = row.get(ocol)
@@ -704,92 +775,13 @@ def validate_workbook(
                 if ocol != "warehouse_area_m2" and fval < 0:
                     _add_issue(issues, "WARNING", "NEGATIVE_OPS_METRIC", "Transport_Operations", row_key, ocol, f"{ocol} âm (status gợi ý: invalid_input).", "industry_specific_ratios")
             elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
-                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Transport_Operations", row_key, ocol, f"Giá trị không hợp lệ tại {ocol}: {raw_v!r}.", "industry_specific_ratios")
+                df_to.at[idx, ocol] = None
+                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Transport_Operations", row_key, ocol, f"Giá trị không hợp lệ tại {ocol}: {raw_v!r}; đã đặt None.", "industry_specific_ratios")
 
-    # 5. Validate Sources (10 cols)
+    # 5. Validate Sources (10 cols) + check linkage to existing records
     df_src = norm_sheets["Sources"]
     seen_src_keys: set[Tuple[str, str, str]] = set()
     for idx, row in df_src.iterrows():
         ds = "" if _is_blank(row.get("dataset")) else str(row["dataset"]).strip()
         rk = "" if _is_blank(row.get("record_key")) else str(row["record_key"]).strip()
         fn = "" if _is_blank(row.get("field_name")) else str(row["field_name"]).strip()
-        row_key = f"{ds or 'NA'}:{rk or 'NA'}:{fn or f'row_{idx+2}'}"
-
-        if ds and ds not in VALID_DATASETS:
-            _add_issue(issues, "ERROR", "INVALID_DATASET", "Sources", row_key, "dataset", f"dataset không hợp lệ: {ds!r}.")
-        if not (ds and rk and fn):
-            _add_issue(issues, "ERROR", "MISSING_KEY", "Sources", row_key, "dataset+record_key+field_name", "Thiếu khóa chính trong Sources.")
-        else:
-            key = (ds, rk, fn)
-            if key in seen_src_keys:
-                _add_issue(issues, "ERROR", "DUPLICATE_KEY", "Sources", row_key, "dataset+record_key+field_name", f"Trùng khóa Sources: {key}.")
-            seen_src_keys.add(key)
-
-        if _is_blank(row.get("source_url")):
-            _add_issue(issues, "WARNING", "MISSING_SOURCE_URL", "Sources", row_key, "source_url", "Thiếu source_url trong Sources.")
-        d_norm, d_err = _normalize_date_str(row.get("access_date"))
-        if _is_blank(row.get("access_date")):
-            _add_issue(issues, "WARNING", "MISSING_ACCESS_DATE", "Sources", row_key, "access_date", "Thiếu access_date trong Sources.")
-        elif d_err:
-            _add_issue(issues, "WARNING", "INVALID_DATE", "Sources", row_key, "access_date", f"access_date không hợp lệ: {row.get('access_date')!r}.")
-        elif d_norm is not None:
-            df_src.at[idx, "access_date"] = d_norm
-
-    # 6. Validate optional output status values if rows exist
-    for out_sh, st_col in [("Ratio_Results", "status"), ("Industry_Benchmark", "status")]:
-        df_o = norm_sheets.get(out_sh)
-        if df_o is not None and not df_o.empty and st_col in df_o.columns:
-            for idx, row in df_o.iterrows():
-                st = row.get(st_col)
-                if not _is_blank(st) and str(st).strip() not in VALID_STATUSES:
-                    _add_issue(issues, "WARNING", "INVALID_STATUS_VALUE", out_sh, f"row_{idx+2}", st_col, f"status không nằm trong 7 mã chuẩn: {st!r}.")
-
-    err_count = sum(1 for i in issues if i.severity == "ERROR")
-    warn_count = sum(1 for i in issues if i.severity == "WARNING")
-    return ValidationResult(
-        is_valid=(err_count == 0),
-        source_path=str(path),
-        sheets=norm_sheets,
-        issues=issues,
-        summary={
-            "errors": err_count,
-            "warnings": warn_count,
-            "fatal_stop": False,
-            "financials_rows": len(df_fin),
-            "market_monthly_rows": len(df_mkt),
-            "transport_operations_rows": len(df_to),
-            "sources_rows": len(df_src),
-        },
-    )
-
-
-def export_validation_log(result: ValidationResult, output_path: str | Path) -> Path:
-    """Export validation log to CSV/XLSX without touching the source workbook."""
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    df_log = result.issues_df()
-    if out.suffix.lower() == ".csv":
-        df_log.to_csv(out, index=False, encoding="utf-8-sig")
-    else:
-        with pd.ExcelWriter(out, engine="openpyxl") as writer:
-            df_log.to_excel(writer, sheet_name="Validation_Log", index=False)
-            pd.DataFrame([result.summary]).to_excel(writer, sheet_name="Summary", index=False)
-    return out
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Validate IS61A input workbook without modifying source.")
-    parser.add_argument("workbook", nargs="?", default="assets/input_template.xlsx", help="Path to .xlsx file")
-    parser.add_argument("--log-out", default="", help="Optional output path (.csv or .xlsx) for error/warning log")
-    args = parser.parse_args()
-
-    res = validate_workbook(args.workbook)
-    print(f"is_valid={res.is_valid} | errors={res.summary.get('errors')} | warnings={res.summary.get('warnings')}")
-    for it in res.issues:
-        print(f"[{it.severity}] {it.code} | {it.sheet} | {it.row_key} | {it.field}: {it.message}")
-    if args.log_out:
-        saved = export_validation_log(res, args.log_out)
-        print(f"Log exported to: {saved}"
-
