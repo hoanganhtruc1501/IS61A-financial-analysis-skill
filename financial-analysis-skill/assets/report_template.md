@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import argparse
-import shutil
-from pathlib import Path
-
-REPORT_TEMPLATE_MD = """# Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
+# Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
 
 > **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn 2021–2025, có năm 2020 và mốc `2020-12` hỗ trợ). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
 
@@ -158,28 +154,3 @@ REPORT_TEMPLATE_MD = """# Báo cáo phân tích tình hình tài chính doanh ng
 """
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Update assets/report_template.md in place.")
-    parser.add_argument(
-        "--target",
-        default="financial-analysis-skill/assets/report_template.md",
-        help="Path to report_template.md in the repo",
-    )
-    parser.add_argument(
-        "--backup",
-        action="store_true",
-        help="Save a .bak copy next to the target file before overwriting",
-    )
-    args = parser.parse_args()
-
-    target = Path(args.target)
-    if args.backup and target.exists():
-        shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(REPORT_TEMPLATE_MD.lstrip(), encoding="utf-8")
-    print(f"Updated: {target}")
-
-
-if __name__ == "__main__":
-    main()
