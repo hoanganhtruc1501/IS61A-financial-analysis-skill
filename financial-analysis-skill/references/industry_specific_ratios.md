@@ -92,6 +92,17 @@ Số liệu mô phỏng lấy từ mục A.2 của [financial_formulas.md](finan
 4. Chỉ benchmark `segment_margin` trên cùng định nghĩa `segment_profit`, chẳng hạn cùng lợi nhuận gộp hoặc cùng lợi nhuận hoạt động, và cùng cơ sở ghi nhận doanh thu. Khi chỉ tiêu riêng đã tính hợp lệ nhưng nhóm so sánh khác định nghĩa, giữ `value` và `status = ok`, tách khỏi tập đó và ghi cảnh báo.
 5. Khi `port_utilization` vượt 100% hoặc tăng mạnh, giữ giá trị hợp lệ và xác minh kỳ đo, cơ sở công suất, mùa vụ, điểm nghẽn và thay đổi hạ tầng. Để đánh giá phương án mở rộng, xem thêm nhu cầu dài hạn, thời gian chờ tàu, kế hoạch khai thác và hiệu quả đầu tư.
 
+#### Kiểm tra dữ liệu khi triển khai Python
+
+Áp dụng sau khi kiểm tra chỉ tiêu có phù hợp với hoạt động và nhận diện dữ liệu thiếu hoặc sai kiểu. Khi không thể tính, để trống `value`, ghi trường và lý do trong `warning`, giữ dữ liệu gốc và nguồn để đối chiếu. Các chỉ tiêu có đủ dữ liệu và độc lập với trường bị lỗi vẫn được tính.
+
+| Trường hợp | Xử lý | Trạng thái của chỉ tiêu bị ảnh hưởng |
+|---|---|---|
+| Sản lượng âm trong `shipping_volume_teu`, `cargo_volume_ton` hoặc `port_throughput_teu` | Kiểm tra số liệu công bố, kỳ và định nghĩa sản lượng. Giữ dấu gốc trong dữ liệu nguồn và chỉ sửa giá trị dùng để tính khi có căn cứ xác minh. | `invalid_input` khi trường là tử số, như với `port_utilization`. `invalid_denominator` khi trường là mẫu số, như với các chỉ tiêu doanh thu trên TEU hoặc tấn. |
+| `fuel_expense` âm bất thường | Xác minh quy ước trình bày chi phí và bút toán điều chỉnh. Chỉ chuẩn hóa dấu khi nguồn xác nhận dấu âm là quy ước trình bày chi phí. Ghi quy tắc và nguồn xác minh. | `fuel_cost_ratio` dùng `invalid_input` nếu khoản chi phí vẫn âm sau chuẩn hóa hoặc chưa xác minh được cách xử lý dấu. |
+| `fleet_vessels` có phần lẻ | Sau khi kiểm tra kiểu số và tính hữu hạn, kiểm tra giá trị có biểu diễn số nguyên. Ví dụ, `10.0` là 10 tàu, còn `3.5` cần đối chiếu nguồn. Giữ nguyên giá trị gốc, tránh làm tròn hoặc ép kiểu làm mất phần lẻ. | `fleet_dwt_per_vessel` và `fleet_teu_per_vessel` dùng `invalid_denominator` khi chỉ tiêu áp dụng và số tàu có phần lẻ. |
+| Khoản mục ngoại tệ cần quy đổi nhưng thiếu tỷ giá đã xác minh | Giữ nguyên giá trị, đồng tiền và đơn vị gốc. Trì hoãn phép tính cần quy đổi về VND hoặc cần đưa các khoản mục khác đồng tiền về cùng cơ sở. Khi có tỷ giá phù hợp, ghi nguồn, ngày và phương pháp. Tỷ lệ giữa hai khoản cùng đồng tiền có thể tính sau khi đưa đơn vị về cùng cơ sở vì hệ số quy đổi tiền tệ triệt tiêu. | `missing_input` cho chỉ tiêu cần quy đổi. Ghi rõ thiếu tỷ giá xác minh trong `warning`. |
+
 ### 5.2. Các ca kiểm thử kỳ vọng
 
 | Ca | Tình huống | Kết quả kỳ vọng |
@@ -105,6 +116,12 @@ Số liệu mô phỏng lấy từ mục A.2 của [financial_formulas.md](finan
 | 7 | Cùng công ty và năm có `PORT_A`, `PORT_B`, đều có biên lợi nhuận hợp lệ | Hai khóa đầu ra phân biệt. Benchmark kiểm soát một doanh nghiệp chỉ được tính một lần trong cùng tập và chỉ tiêu. |
 | 8 | Hai biên lợi nhuận hợp lệ nhưng một bên dùng lợi nhuận gộp, một bên dùng lợi nhuận hoạt động | Giữ kết quả riêng và tách hai tập benchmark. |
 | 9 | Công suất sử dụng 110% đã xác minh | Giữ `value = 1.10`, ghi thông tin nguồn và bối cảnh để đánh giá quyết định đầu tư. |
+| 10 | `shipping_volume_teu = -120000`, `segment_revenue` hợp lệ | `shipping_revenue_per_teu` có `status = invalid_denominator`, `value` trống và cảnh báo sản lượng âm. |
+| 11 | `port_throughput_teu = -180000`, `port_capacity_teu = 240000`, doanh thu cảng hợp lệ | `port_utilization` có `status = invalid_input`. `port_revenue_per_teu` có `status = invalid_denominator`. Cả hai để trống `value`. |
+| 12 | `fuel_expense = -60000000000` VND, doanh thu mảng dương, chưa xác minh được quy ước dấu | `fuel_cost_ratio` có `status = invalid_input`, `value` trống. Giữ chi phí âm trong dữ liệu nguồn và cảnh báo cần đối chiếu. |
+| 13 | `fleet_vessels = 3.5`, sức chở và trọng tải đã xác minh | Hai chỉ tiêu trên mỗi tàu có `status = invalid_denominator`, `value` trống và cảnh báo số tàu có phần lẻ. |
+| 14 | `segment_revenue` bằng USD và sản lượng TEU hợp lệ, chưa có tỷ giá sang VND đã xác minh | Chỉ tiêu doanh thu VND/TEU có `status = missing_input`, `value` trống và cảnh báo thiếu tỷ giá. |
+| 15 | `fuel_expense` và `segment_revenue` lần lượt bằng 60 và 360 nghìn USD của cùng phân khúc và kỳ | `fuel_cost_ratio` có `status = ok`, lưu `60 / 360` và hiển thị 16,67%. |
 
 ## 6. Tài liệu tham khảo và liên kết trong Skill
 
