@@ -1,160 +1,448 @@
-# So sánh trung vị ngành (Industry Benchmarking)
+"""
+So sánh trung vị ngành / mẫu so sánh (Industry Benchmarking — IS61A).
+Tuân thủ references/industry_benchmark.md (v1.2), references/financial_formulas.md (mục C)
+và schema chuẩn trong references/data_dictionary.md:
+- Đầu ra 1: `Ratio_Results` (15 cột) đã điền industry_median, industry_q1, industry_q3,
+  peer_count, peer_set_id, gap (không ghi đè status gốc của chỉ tiêu doanh nghiệp).
+- Đầu ra 2: `Industry_Benchmark` (12 cột) tổng hợp theo khóa
+  `(year, industry_icb_l3, metric, peer_set_id)`.
 
-**Học phần:** IS61A — Phân tích dữ liệu kinh doanh  
-**Phạm vi:** Ngành vận tải, cảng biển và logistics (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`); giai đoạn 2021–2025  
-**Mã phân ngành** ICB L3 theo nguồn và phiên bản đã xác minh. Xem mục 2.3.  
-**Phiên bản** 1.2  
-**Vai trò trong Skill:** Quy định phương pháp chuẩn để tính trung vị (`industry_median`), tứ phân vị (`Q1`, `Q3`), độ chênh lệch (`gap`), quy tắc lọc dữ liệu hợp lệ, xử lý cỡ mẫu nhỏ và cách diễn giải vị thế doanh nghiệp so với nhóm so sánh.
+Quy tắc cốt lõi (v1.2):
+1. Tuyệt đối KHÔNG gộp dữ liệu giả định/mô phỏng (`SIM_*` hoặc `is_simulated=True`) vào tập benchmark.
+2. Chỉ lọc giá trị hữu hạn có `status == "ok"`, không bị gắn cờ loại khỏi benchmark
+   (`not_comparable` trong `warning`), chống đếm trùng theo `(company_id, year, metric)`.
+3. Trung vị và tứ phân vị tính trên số chưa làm tròn bằng nội suy tuyến tính
+   (khớp tuyệt đối Excel `MEDIAN` / `QUARTILE.INC` và Pandas `median()` / `quantile(..., interpolation="linear")`).
+4. 4 ngưỡng `peer_count`:
+   - 0     : để trống median, Q1, Q3, gap; ghi `peer_count = 0`; giữ nguyên `value` và `status = ok` của DN.
+   - 1 - 2 : chỉ tính median và gap; để trống Q1, Q3 (nếu inclusive & peer_count == 1, cảnh báo gap=0 vô nghĩa).
+   - 3 - 4 : tính đủ median, Q1, Q3, gap + cảnh báo cỡ mẫu nhỏ (`peer_count < 5`).
+   - >= 5  : tính đủ median, Q1, Q3, gap.
+5. Mẫu cố định 5 doanh nghiệp (`GROUP_5_LOGISTICS`) luôn gắn nhãn "trung vị mẫu so sánh",
+   không gọi là "trung vị toàn ngành".
+"""
 
-> **Lưu ý về dữ liệu:** Các ví dụ số học trong tài liệu này là **số liệu giả định/mô phỏng** phục vụ kiểm thử công thức và mã Python (`scripts/industry_benchmark.py`). Tuyệt đối không gộp dữ liệu giả định (`SIM_*`) vào mẫu ngành thật.
+from __future__ import annotations
 
----
+import copy
+import math
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-## 1. Mục tiêu phân tích Benchmark
+RATIO_RESULT_COLUMNS = [
+    "company_id",
+    "year",
+    "industry_icb_l3",
+    "metric",
+    "value",
+    "unit",
+    "industry_median",
+    "industry_q1",
+    "industry_q3",
+    "peer_count",
+    "peer_set_id",
+    "gap",
+    "status",
+    "warning",
+    "source",
+]
 
-1. Xác định vị thế tương đối của từng doanh nghiệp (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`) so với nhóm doanh nghiệp cùng ngành trong giai đoạn **2021–2025**.
-2. Giảm thiểu sai lệch do giá trị ngoại lai (*outliers*) bằng cách sử dụng **trung vị (`median`)** và **khoảng tứ phân vị (`Q1`–`Q3`)** thay vì trung bình cộng.
-3. Phân biệt rõ giữa **trung vị mẫu so sánh** (tập 5 doanh nghiệp của nhóm) và **trung vị toàn ngành** (toàn bộ doanh nghiệp niêm yết cùng mã ICB L3).
-4. Kiểm soát tính so sánh được (*comparability*): không trộn lẫn BCTC hợp nhất và riêng lẻ, không trộn năm đủ 12 tháng với kỳ báo cáo bất thường.
+INDUSTRY_BENCHMARK_COLUMNS = [
+    "year",
+    "industry_icb_l3",
+    "metric",
+    "peer_set_id",
+    "unit",
+    "industry_median",
+    "industry_q1",
+    "industry_q3",
+    "peer_count",
+    "status",
+    "warning",
+    "source",
+]
 
----
+DEFAULT_PEER_SET_ID = "GROUP_5_LOGISTICS"
+DEFAULT_GROUP_5_TICKERS = ("GMD", "VSC", "TMS", "PVT", "HAH")
+ICB_LEGACY_CODE = "2770"
+ICB_CURRENT_CODE = "502060"
 
-## 2. Phân biệt tập so sánh, quy ước mẫu và siêu dữ liệu bắt buộc
 
-### 2.1. Phân biệt tập so sánh
+def _is_missing(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, str) and val.strip() == "":
+        return True
+    if isinstance(val, float) and math.isnan(val):
+        return True
+    return False
 
-| Khái niệm | Định nghĩa | Quy định đặt tên |
-|---|---|---|
-| **Trung vị mẫu so sánh** | Tính trên tập tối đa 5 doanh nghiệp của nhóm (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`) | Bắt buộc gọi là **trung vị mẫu so sánh** (`peer_set_id = GROUP_5_LOGISTICS`) |
-| **Trung vị toàn ngành** | Tính trên toàn bộ doanh nghiệp niêm yết cùng mã ICB L3 đã xác minh | Chỉ dùng khi mở rộng đủ tập doanh nghiệp toàn ngành |
 
-### 2.2. Quy ước bao gồm doanh nghiệp mục tiêu (*Target Company*)
+def _to_finite_float(val: Any) -> Optional[float]:
+    if _is_missing(val) or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
-- **Mặc định của Skill (`inclusive peer group`):** Bao gồm cả doanh nghiệp mục tiêu trong tập mẫu 5 doanh nghiệp khi tính `industry_median`, `industry_q1`, `industry_q3`. Doanh nghiệp mục tiêu chỉ đóng góp một quan sát khi đáp ứng điều kiện của tập so sánh ở mục 3.
-- **Tùy chọn mở rộng (`exclusive peer group`):** Khi mở rộng sang tập toàn ngành (cỡ mẫu lớn), có thể tính bổ trợ sau khi loại doanh nghiệp mục tiêu. Dùng `peer_set_id` riêng cho từng tập đã áp dụng quy ước loại trừ và ghi rõ doanh nghiệp mục tiêu.
 
-Mỗi dòng benchmark ghi `peer_set_id`, `peer_count`, `industry_icb_l3` và quy ước `inclusive` hoặc `exclusive`. ID `GROUP_5_LOGISTICS` nhận diện mẫu nhóm khi điều kiện so sánh đồng nhất. Tạo ID riêng khi đổi danh sách doanh nghiệp, phạm vi BCTC, phương pháp, định nghĩa phân khúc hoặc quy ước bao gồm doanh nghiệp mục tiêu. Lưu các điều kiện và danh sách doanh nghiệp trong `source` hoặc metadata được tham chiếu.
+def _is_simulated_company(company_id: str, row: Optional[Dict[str, Any]] = None) -> bool:
+    if row and row.get("is_simulated", False):
+        return True
+    cid = str(company_id).strip().upper()
+    return cid.startswith("SIM_") or cid == "SIM"
 
-### 2.3. Chuẩn hóa ICB L3
 
-- Xác minh nguồn phân ngành theo doanh nghiệp và năm. Lưu mã gốc `industry_icb_l3_raw`, phiên bản `icb_version`, `classification_source` (tài liệu hoặc URL, ngày tra cứu) và năm có hiệu lực.
-- `502060` là mã Industrial Transportation trong hệ ICB hiện hành được nêu tại Data Dictionary. Một số nguồn Việt Nam dùng `2770` theo hệ cũ. Dùng một hệ chuẩn cho một tập benchmark. Chỉ ánh xạ mã cũ khi có bảng đối chiếu có nguồn và phạm vi phù hợp, rồi ghi mã gốc và quy tắc ánh xạ. Lưu mã `industry_icb_l3` dưới dạng chuỗi sau khi xác minh.
-- Khi thiếu căn cứ phân ngành hoặc ánh xạ lịch sử, giữ `industry_icb_l3` trống cho doanh nghiệp đó và ghi lý do. [data_dictionary.md, mục 1](data_dictionary.md#1-phạm-vi-nhóm-và-phân-ngành)
-- Với mẫu cố định `GROUP_5_LOGISTICS` (GMD, VSC, TMS, PVT, HAH trong giai đoạn 2021–2025), vẫn tính **trung vị mẫu so sánh** từ các quan sát hợp lệ nếu chưa xác minh đủ mã ICB L3. Kiểm tra thành viên, năm, chỉ tiêu và các điều kiện tương đồng ở mục 3. Nếu có quan sát đủ điều kiện nhưng thiếu mã, dùng khóa ICB trống cho cả tập cố định của năm và chỉ tiêu tương ứng để tránh tách các thành viên đã xác minh sang nhóm khác. Giữ mã ICB đã xác minh của từng doanh nghiệp trong dữ liệu nguồn và `Ratio_Results`.
-- Để trống mã ICB của dòng thống kê mẫu cố định trong trường hợp trên. Ghi cảnh báo “Chưa xác minh đầy đủ ICB L3. Kết quả áp dụng cho mẫu cố định” và lưu danh sách thành viên cùng lý do thiếu mã trong `source` hoặc metadata. Chỉ dùng dữ liệu có mã ICB L3 đã xác minh để tính và diễn giải trung vị toàn ngành.
+def _is_excluded_from_benchmark(row: Dict[str, Any]) -> bool:
+    """
+    Loại dòng khỏi tập tính trung vị nếu:
+    - Là dữ liệu mô phỏng (SIM_*)
+    - status != "ok"
+    - value không hữu hạn
+    - Cờ `exclude_from_benchmark=True` hoặc `warning` có ghi chú loại khỏi benchmark (`not_comparable`)
+    """
+    if _is_simulated_company(str(row.get("company_id", "")), row):
+        return True
+    if str(row.get("status", "")).strip() != "ok":
+        return True
+    if _to_finite_float(row.get("value")) is None:
+        return True
+    if row.get("exclude_from_benchmark", False):
+        return True
+    warn = str(row.get("warning", "")).lower()
+    if "not_comparable" in warn and ("benchmark" in warn or "loại khỏi" in warn):
+        return True
+    return False
 
----
 
-## 3. Quy trình 5 bước tính trung vị, tứ phân vị và xử lý cỡ mẫu
+def _append_warning(existing: str, note: str) -> str:
+    note_clean = note.strip()
+    if not note_clean:
+        return existing
+    if not existing:
+        return note_clean
+    if note_clean in existing:
+        return existing
+    return f"{existing}; {note_clean}"
 
-1. **Chuẩn hóa trước khi phân nhóm.** Kiểm tra cùng mã và định nghĩa chỉ tiêu, năm và độ dài kỳ, phạm vi BCTC, đơn vị, cách tính (ví dụ chỉ tiêu proxy và chỉ tiêu theo doanh thu bán chịu), năm gốc của chỉ số xu hướng hoặc khoảng năm của CAGR. Với chỉ tiêu phân khúc, kiểm tra cùng loại hoạt động, phạm vi phân khúc và quy tắc chọn hoặc tổng hợp kết quả đại diện. Sau đó nhóm theo `['industry_icb_l3', 'year', 'metric', 'peer_set_id']`. Trong thống kê phân khúc, dùng mã chỉ tiêu chuẩn làm `metric` và dùng `peer_set_id` để nhận diện loại hoạt động so sánh. Metadata ánh xạ kết quả từ mã kết hợp với `segment_id` sang đúng tập. [industry_specific_ratios.md](industry_specific_ratios.md)
-   - Trong Pandas, chuẩn hóa các dạng mã ICB trống về cùng giá trị thiếu và dùng `groupby(["industry_icb_l3", "year", "metric", "peer_set_id"], dropna=False)` hoặc cơ chế tương đương. Chỉ cho phép khóa ICB trống sau khi đã kiểm tra điều kiện của mẫu cố định ở mục 2.3. Với tập toàn ngành, loại dòng có mã ICB chưa xác minh trước khi phân nhóm.
-2. **Lọc và kiểm tra trùng doanh nghiệp.** Chỉ dùng bản ghi `status = ok` có `value` dạng số hữu hạn và thuộc dữ liệu thực. Giữ số 0 và số âm hợp lệ theo điều kiện từng chỉ tiêu. Ô thiếu hoặc không hợp lệ giữ trống. Loại dữ liệu mô phỏng, kể cả mã `SIM_*`, khỏi benchmark thật. Trong kiểm thử độc lập, được tính trên tập chỉ gồm dữ liệu mô phỏng đã gắn nhãn với peer_set_id riêng (ví dụ SIM_BENCH_ATO); không trộn với tập thực tế hoặc xuất vào báo cáo thực tế.
-   - Mỗi `company_id` chỉ được tính một lần trong cùng khóa benchmark. Sau khi chọn đúng phạm vi, kỳ và phương pháp, giữ một bản ghi có nguồn xác minh. Nếu bản ghi trùng có số liệu bất nhất, đối chiếu BCTC hoặc phiên bản điều chỉnh. Loại khỏi tập và ghi cảnh báo nếu chưa xác định được bản ghi đại diện.
-   - Khi một doanh nghiệp có nhiều phân khúc, chọn một đại diện theo quy tắc đã ghi hoặc tính lại từ tử số và mẫu số của các phân khúc cùng định nghĩa, đủ dữ liệu và không chồng lấn. `peer_count` là số doanh nghiệp duy nhất có kết quả hợp lệ sau bước này.
-3. **Tính thống kê phân vị trên số chưa làm tròn.** Chọn thống kê cần tính theo số doanh nghiệp hợp lệ ở bước 5.
 
-| Công cụ | Công thức `industry_median` | Công thức `industry_q1` (25%) | Công thức `industry_q3` (75%) |
-|---|---|---|---|
-| **Excel** | `MEDIAN(range)` | `QUARTILE.INC(range, 1)` | `QUARTILE.INC(range, 3)` |
-| **Python Pandas** | `s.median()` | `s.quantile(0.25, interpolation="linear")` | `s.quantile(0.75, interpolation="linear")` |
+def quantile_linear(values: Sequence[float], q: float) -> float:
+    """
+    Tính phân vị theo nội suy tuyến tính trên dãy số thực hữu hạn không rỗng.
+    Khớp tuyệt đối Excel `QUARTILE.INC` / `MEDIAN` và Pandas `Series.quantile(q, interpolation="linear")`.
+    """
+    if not values:
+        raise ValueError("values không được rỗng")
+    if not (0.0 <= q <= 1.0):
+        raise ValueError("q phải nằm trong [0, 1]")
+    s = sorted(float(v) for v in values)
+    n = len(s)
+    if n == 1:
+        return s[0]
+    pos = q * (n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return s[lo]
+    frac = pos - lo
+    return s[lo] + frac * (s[hi] - s[lo])
 
-4. **Tính độ chênh lệch (`gap`):** `gap = value - industry_median` (chỉ tính khi chỉ tiêu của doanh nghiệp có `status == "ok"` và có `industry_median`).
-   - Với chỉ tiêu tỷ lệ (`ratio`): diễn giải bằng **điểm phần trăm (đpt)** (ví dụ: `+2,50 đpt`).
-   - Với chỉ tiêu vòng quay / hệ số (`times`): diễn giải bằng **lần** (ví dụ: `+0,40 lần`).
-   - Với chỉ tiêu số ngày (`days`), trình bày bằng **ngày** (ví dụ `-5,2 ngày`).
-   - Với chỉ tiêu tiền (`money` hoặc `VND`), tính `gap` trên giá trị đã chuẩn hóa về cùng đơn vị tiền. Ví dụ `gap = -5000000000` VND hiển thị −5.000 triệu VND nếu báo cáo chia cho `1000000`.
-   - Với chỉ số xu hướng (`index`), dùng **điểm chỉ số** cùng năm gốc. Ví dụ `150 - 125 = 25` điểm chỉ số. Với `VND/TEU`, `VND/ton`, `DWT/vessel` và `TEU/vessel`, giữ đơn vị của chỉ tiêu.
-5. **Quy tắc xử lý ngưỡng cỡ mẫu (`peer_count`) và gắn cờ cảnh báo (`warning`):**
 
-| Số doanh nghiệp hợp lệ (`peer_count`) | `industry_median` | `industry_q1`, `industry_q3` | Diễn giải phân vị | Cảnh báo cỡ mẫu (`warning`) |
-|---|---|---|---|---|
-| 0 | Để trống | Để trống | Không | Thiếu dữ liệu nhóm so sánh phù hợp |
-| 1–2 | Tính và lưu | Để trống | Không | Cỡ mẫu rất nhỏ (peer_count < 3), hạn chế ý nghĩa thống kê |
-| 3–4 | Tính và lưu | Tính và lưu | Có, kèm cảnh báo cỡ mẫu nhỏ | Cỡ mẫu so sánh nhỏ (peer_count < 5) |
-| Từ 5 trở lên | Tính và lưu | Tính và lưu | Có | — |
+def compute_peer_stats(
+    peer_values: Sequence[float],
+    *,
+    inclusive_of_target: bool = True,
+    peer_set_id: str = DEFAULT_PEER_SET_ID,
+) -> Dict[str, Any]:
+    """
+    Tính median, Q1, Q3, peer_count, status và warning theo 4 ngưỡng cỡ mẫu của
+    references/industry_benchmark.md (v1.2).
+    """
+    clean = [float(v) for v in peer_values if _to_finite_float(v) is not None]
+    n = len(clean)
 
-- Khi `peer_count = 0`, để trống `gap` và giữ `value`, `status = ok` đối với chỉ tiêu của doanh nghiệp đã tính hợp lệ. Với 1–2 doanh nghiệp, vẫn có thể tính `gap` theo bước 4.
-- Với mẫu `inclusive` chỉ còn chính doanh nghiệp mục tiêu, `industry_median` bằng giá trị của doanh nghiệp và `gap = 0`. Ghi thêm “Mẫu chỉ có doanh nghiệp mục tiêu. Trung vị không cung cấp thông tin so sánh với doanh nghiệp khác” trong `warning` của kết quả. Giữ các cảnh báo đang áp dụng, kể cả cảnh báo thiếu mã ICB.
+    sample_label = (
+        "trung vị mẫu so sánh (không phải toàn ngành)"
+        if peer_set_id == DEFAULT_PEER_SET_ID
+        else f"trung vị nhóm {peer_set_id}"
+    )
 
----
+    if n == 0:
+        return {
+            "industry_median": "",
+            "industry_q1": "",
+            "industry_q3": "",
+            "peer_count": 0,
+            "status": "missing_input",
+            "warning": "Không có quan sát peer hợp lệ (peer_count=0)",
+        }
 
-## 4. Khung diễn giải theo vị trí phân vị và ví dụ kiểm chứng
+    med = quantile_linear(clean, 0.5)
 
-### 4.1. Quy tắc diễn giải theo 4 vùng phân vị (*Quartile Positioning*)
+    if n in (1, 2):
+        warn = (
+            f"Cỡ mẫu rất nhỏ (peer_count={n}, {sample_label}); chỉ tính trung vị, để trống Q1/Q3"
+        )
+        if n == 1 and inclusive_of_target:
+            warn = _append_warning(
+                warn,
+                "peer_count=1 ở chế độ inclusive (median=value, gap=0 không có ý nghĩa so sánh peer)",
+            )
+        return {
+            "industry_median": med,
+            "industry_q1": "",
+            "industry_q3": "",
+            "peer_count": n,
+            "status": "ok",
+            "warning": warn,
+        }
 
-Chỉ áp dụng bảng khi `peer_count >= 3` và có đủ hai tứ phân vị. Kèm cảnh báo cỡ mẫu nhỏ khi có 3–4 doanh nghiệp. Các vùng dùng ngưỡng phân vị nội suy, không khẳng định đúng 25% số doanh nghiệp hoặc thứ hạng cố định, nhất là khi mẫu nhỏ hoặc giá trị trùng.
+    q1 = quantile_linear(clean, 0.25)
+    q3 = quantile_linear(clean, 0.75)
 
-| Vùng phân vị | Điều kiện | Ý nghĩa vị thế tương đối |
-|---|---|---|
-| **Nhóm trên (`> Q3`)** | `value > industry_q3` | Nằm trên ngưỡng Q3 của mẫu so sánh |
-| **Trên trung vị (`Median–Q3`)** | `industry_median <= value <= industry_q3` | Cao hơn hoặc bằng mức trung vị mẫu so sánh |
-| **Dưới trung vị (`Q1–Median`)** | `industry_q1 <= value < industry_median` | Thấp hơn mức trung vị mẫu so sánh |
-| **Nhóm dưới (`< Q1`)** | `value < industry_q1` | Nằm dưới ngưỡng Q1 của mẫu so sánh |
+    if n in (3, 4):
+        warn = f"Cỡ mẫu nhỏ (peer_count={n} < 5, {sample_label}); diễn giải tứ phân vị thận trọng"
+        return {
+            "industry_median": med,
+            "industry_q1": q1,
+            "industry_q3": q3,
+            "peer_count": n,
+            "status": "ok",
+            "warning": warn,
+        }
 
-### 4.2. Phân loại 3 nhóm chiều diễn giải chỉ tiêu
+    warn = ""
+    if peer_set_id == DEFAULT_PEER_SET_ID:
+        warn = f"Sử dụng {sample_label}"
+    return {
+        "industry_median": med,
+        "industry_q1": q1,
+        "industry_q3": q3,
+        "peer_count": n,
+        "status": "ok",
+        "warning": warn,
+    }
 
-Vị trí `> Q3` hay `< Q1` không tự động đồng nghĩa "tốt" hay "xấu" mà phải gắn với chiều bản chất của từng nhóm chỉ tiêu:
 
-1. **Nhóm cao hơn thường thuận lợi hơn:** `ROE`, `ROA`, `ROS`, `gross_margin`, `ebit_margin`, `ATO`, `interest_coverage`, `ocf_margin` *(vẫn cần kiểm tra chất lượng lợi nhuận, đòn bẩy và đặc thù mô hình)*.
-2. **Nhóm thấp hơn thường thuận lợi hơn:** `DSO`, `DIO`, `CCC`, `debt_to_equity`, `liabilities_to_assets`, `net_debt_to_ebitda`, `fuel_cost_ratio` *(vẫn cần kiểm tra ngữ cảnh mở rộng đầu tư hoặc chiến lược tín dụng)*.
-3. **Nhóm cần xem trong vùng hợp lý / phụ thuộc mô hình:** `current_ratio`, `quick_ratio`, `DPO`, `fixed_asset_turnover` *(quá cao có thể gây ứ đọng vốn hoặc do tài sản đã khấu hao hết; quá thấp có thể tiềm ẩn rủi ro thanh khoản hoặc quá tải công suất)*.
+def apply_industry_benchmark(
+    ratio_rows: Iterable[Dict[str, Any]],
+    *,
+    peer_set_id: str = DEFAULT_PEER_SET_ID,
+    peer_companies: Optional[Sequence[str]] = None,
+    inclusive: bool = True,
+    group_by_icb: bool = False,
+    group_by_statement_scope: bool = True,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Tính bảng `Industry_Benchmark` (12 cột) và điền các cột benchmark vào `Ratio_Results` (15 cột).
 
-### 4.3. Ví dụ kiểm chứng giả định (`SIM_BENCH_ATO`)
+    Tham số:
+    - ratio_rows: danh sách dòng kết quả từ các script tính chỉ tiêu.
+    - peer_set_id: mã tập so sánh (mặc định `"GROUP_5_LOGISTICS"`).
+    - peer_companies: danh sách mã công ty thuộc tập so sánh (nếu None: dùng mọi mã thật hợp lệ trong nhóm).
+    - inclusive: True (mặc định) bao gồm cả DN mục tiêu trong mẫu; False loại DN mục tiêu khỏi mẫu của chính nó.
+    - group_by_icb: False (mặc định cho mẫu cố định GROUP_5_LOGISTICS — cho phép khóa ICB trống tạm thời);
+      True nếu tách benchmark theo từng mã `industry_icb_l3` đã xác minh.
+    - group_by_statement_scope: True (mặc định) — chỉ gộp các dòng cùng `statement_scope` (nếu có trường này).
 
-Giả sử chỉ tiêu **`ATO` năm 2025** (đơn vị: `times`) của 5 doanh nghiệp (tập mẫu `inclusive`):
-- Dữ liệu sắp xếp tăng dần: `VSC (0,60)`, `GMD (0,70)`, `PVT (0,80)`, `HAH (1,00)`, `TMS (1,20)`.
-- `peer_count = 5`, `industry_q1 = 0,70`, `industry_median = 0,80`, `industry_q3 = 1,00`.
-- `gap` của `TMS` = `1,20 - 0,80 = +0,40 lần` (nằm ở vùng **Nhóm trên `> Q3`**).
+    Trả về:
+    - (enriched_ratio_rows, industry_benchmark_rows)
+    """
+    allowed_peers = (
+        {str(c).strip().upper() for c in peer_companies} if peer_companies is not None else None
+    )
 
-> **Nguyên tắc diễn giải:** Dù `TMS` nằm trên `Q3` của `ATO`, cần xem xét đặc thù mô hình kinh doanh (giao nhận logistics ít TSCĐ như `TMS` so với khai thác cảng/đội tàu thâm dụng tài sản như `GMD`, `VSC`, `PVT`, `HAH`) trước khi kết luận về hiệu quả vận hành.
+    # Sao chép đầu vào để không biến đổi list gốc
+    raw_rows = [copy.deepcopy(r) for r in ratio_rows]
 
----
+    # Bước 1: Thu thập tập quan sát hợp lệ (chống đếm trùng theo company_id + year + metric)
+    # Key gom nhóm: (year, icb_key, metric, unit, scope_key)
+    pool: Dict[Tuple[int, str, str, str, str], Dict[str, Tuple[float, str]]] = {}
+    icb_codes_seen: Dict[Tuple[int, str, str, str, str], set[str]] = {}
 
-## 5. Schema đầu ra và quy tắc ghép
+    for row in raw_rows:
+        cid = str(row.get("company_id", "")).strip()
+        cid_upper = cid.upper()
+        if allowed_peers is not None and cid_upper not in allowed_peers:
+            continue
+        if _is_excluded_from_benchmark(row):
+            continue
 
-Dùng các sheet trong [input_template.xlsx](../assets/input_template.xlsx) và quy ước tại [data_dictionary.md](data_dictionary.md).
+        yr = int(row.get("year", 0))
+        metric = str(row.get("metric", ""))
+        unit = str(row.get("unit", ""))
+        icb = str(row.get("industry_icb_l3", "")).strip()
+        icb_key = icb if group_by_icb else ""
+        scope_key = str(row.get("statement_scope", "")).strip().lower() if group_by_statement_scope else ""
 
-| Bảng | Khóa | Các cột theo thứ tự mẫu Excel |
-|---|---|---|
-| `Ratio_Results` (15 cột) | `company_id + year + metric` | `company_id`, `year`, `industry_icb_l3`, `metric`, `value`, `unit`, `industry_median`, `industry_q1`, `industry_q3`, `peer_count`, `peer_set_id`, `gap`, `status`, `warning`, `source` |
-| `Industry_Benchmark` (12 cột) | `year + industry_icb_l3 + metric + peer_set_id` | `year`, `industry_icb_l3`, `metric`, `peer_set_id`, `unit`, `industry_median`, `industry_q1`, `industry_q3`, `peer_count`, `status`, `warning`, `source` |
+        gkey = (yr, icb_key, metric, unit, scope_key)
+        val = _to_finite_float(row.get("value"))
+        if val is None:
+            continue
 
-- `Ratio_Results.source` trỏ tới nguồn số liệu và phương pháp tính chỉ tiêu. `Industry_Benchmark.source` trỏ tới danh sách quan sát hợp lệ, nguồn phân ngành, tiêu chí tập so sánh và phương pháp phân vị. Lưu các số chưa làm tròn.
-- Ghép benchmark bằng đủ bốn thành phần khóa. Kiểm tra mỗi khóa benchmark có đúng một dòng trước khi ghép. Với mẫu cố định dùng khóa ICB trống, dùng cùng khóa ICB trống tạm thời ở cả hai phía khi ghép và đối chiếu đủ năm, mã chỉ tiêu, `peer_set_id`. Xử lý khóa trống như các khóa tương ứng chỉ trong trường hợp này và giữ nguyên mã ICB doanh nghiệp khi xuất `Ratio_Results`. Với mã kết quả có hậu tố phân khúc, lấy mã chuẩn và `peer_set_id` đã xác minh từ metadata ánh xạ. Khi có nhiều tập phù hợp, xuất tập được chọn theo chính sách của báo cáo hoặc báo cáo bổ trợ riêng để giữ khóa `Ratio_Results`.
-- Phạm vi BCTC hoặc phương pháp khác chỉ làm bản ghi không đủ điều kiện của tập đó. Nếu chỉ tiêu riêng đã tính hợp lệ thì giữ `value` và `status = ok`. Có thể ghép với tập tương đồng khác. Nếu không có tập phù hợp, lưu `peer_count = 0`, các thống kê và `gap` để trống, ghi lý do ở `warning`. Nếu xuất một dòng `Industry_Benchmark` cho tập đã xác định nhưng không có quan sát hợp lệ, dùng `status = missing_input` ở dòng thống kê đó.
-- Dùng `not_comparable` ở kết quả riêng khi chính các đầu vào của phép tính bất tương đồng và chưa chuẩn hóa được.
+        pool.setdefault(gkey, {})
+        icb_codes_seen.setdefault(gkey, set())
+        if icb:
+            icb_codes_seen[gkey].add(icb)
 
-Ví dụ trích một dòng `Ratio_Results` minh họa, dùng mã mô phỏng và để trống mã ICB chưa xác minh. Thống kê lấy từ ví dụ mục 4.3.
+        # Chống đếm trùng: mỗi company_id trong cùng (year, metric) chỉ lấy 1 quan sát
+        if cid_upper not in pool[gkey]:
+            pool[gkey][cid_upper] = (val, cid)
 
-| company_id | year | industry_icb_l3 | metric | value | unit | industry_median | industry_q1 | industry_q3 | peer_count | peer_set_id | gap | status | warning | source |
-|---|---:|---|---|---:|---|---:|---:|---:|---:|---|---:|---|---|---|
-| SIM_BENCH_TMS | 2025 | | ATO | 1.20 | times | 0.80 | 0.70 | 1.00 | 5 | SIM_BENCH_ATO | 0.40 | ok | Dữ liệu mô phỏng | Mục 4.3 |
+    # Bước 2: Kiểm tra cảnh báo trộn mã ICB L3 (502060 vs 2770) hoặc ICB trống
+    icb_warnings: Dict[Tuple[int, str, str, str, str], str] = {}
+    for gkey, codes in icb_codes_seen.items():
+        if ICB_LEGACY_CODE in codes and ICB_CURRENT_CODE in codes:
+            icb_warnings[gkey] = (
+                "Phát hiện trộn mã phân ngành ICB L3 (502060 và 2770); cần chuẩn hóa cùng một phiên bản"
+            )
+        elif not codes:
+            icb_warnings[gkey] = "Chưa xác minh mã industry_icb_l3; giữ khóa ICB tạm trống cho mẫu so sánh"
 
----
+    # Bước 3: Xây dựng bảng Industry_Benchmark (12 cột) cho tập mẫu tổng hợp
+    benchmark_rows: List[Dict[str, Any]] = []
+    # Bao gồm cả các (year, icb_key, metric, unit, scope_key) xuất hiện trong raw_rows dù peer_count == 0
+    all_groups: List[Tuple[int, str, str, str, str]] = []
+    seen_groups: set[Tuple[int, str, str, str, str]] = set()
+    for row in raw_rows:
+        if _is_simulated_company(str(row.get("company_id", "")), row):
+            continue
+        yr = int(row.get("year", 0))
+        metric = str(row.get("metric", ""))
+        unit = str(row.get("unit", ""))
+        icb = str(row.get("industry_icb_l3", "")).strip()
+        icb_key = icb if group_by_icb else ""
+        scope_key = str(row.get("statement_scope", "")).strip().lower() if group_by_statement_scope else ""
+        gkey = (yr, icb_key, metric, unit, scope_key)
+        if gkey not in seen_groups:
+            seen_groups.add(gkey)
+            all_groups.append(gkey)
 
-## 6. Xử lý ngoại lệ và các ca kiểm thử bắt buộc
+    for gkey in all_groups:
+        yr, icb_key, metric, unit, scope_key = gkey
+        members = pool.get(gkey, {})
+        vals = [v for v, _ in members.values()]
+        tickers = sorted(orig_cid for _, orig_cid in members.values())
 
-| Ca | Tình huống kiểm thử | Kết quả kỳ vọng |
-|---:|---|---|
-| 1 | Cả 5 doanh nghiệp đều hợp lệ (`status = ok`) | Tính đủ `Q1`, `industry_median`, `Q3`, `gap`, `peer_count = 5` |
-| 2 | 1 doanh nghiệp có `status = missing_input` hoặc `zero_denominator` | Loại khỏi tập tính trung vị. `peer_count = 4`, tính và lưu trung vị cùng hai tứ phân vị. Diễn giải kèm cảnh báo cỡ mẫu nhỏ. |
-| 3 | Hai doanh nghiệp hợp lệ có ATO bằng 0,60 và 1,00 lần | `peer_count = 2`, `industry_median = 0.80`, `industry_q1` và `industry_q3` trống. Ghi cảnh báo cỡ mẫu rất nhỏ và bỏ diễn giải phân vị. |
-| 4 | Có bản ghi giả định `SIM_*` trong file đầu vào | Loại `SIM_*` khỏi tập benchmark dữ liệu thực. Chỉ dùng các dòng mô phỏng trong tập kiểm thử riêng. |
-| 5 | Chỉ tiêu mục tiêu hợp lệ từ BCTC riêng, tập so sánh dùng BCTC hợp nhất | Giữ `value` và `status = ok`. Tách khỏi tập đang xét, ghi cảnh báo khác phạm vi và thử tập tương đồng. Nếu thiếu tập phù hợp, `peer_count = 0`, bỏ trống các thống kê và `gap`. |
-| 6 | Không có doanh nghiệp đủ điều kiện (`peer_count = 0`) | Giữ `value` và `status = ok` của kết quả hợp lệ. Để trống thống kê và `gap`, ghi cảnh báo thiếu mẫu. |
-| 7 | ATO của một doanh nghiệp xuất hiện hai lần trong cùng khóa | Tính doanh nghiệp một lần sau đối chiếu nguồn. Với ví dụ mục 4.3 và một dòng GMD trùng, `peer_count = 5` và trung vị vẫn bằng 0,80. |
-| 8 | Giá trị hợp lệ của `net_debt` là âm hoặc bằng 0 | Giữ cả hai khi tính phân vị. Loại ô thiếu, sai định dạng hoặc không hữu hạn. |
-| 9 | Cùng mã và năm nhưng khác `peer_set_id` | Tính và ghép theo hai khóa riêng. Thống kê của tập này không điền sang tập kia. |
-| 10 | Mẫu cố định năm 2025 gồm đủ năm quan sát ATO trong ví dụ mục 4.3, một số hoặc toàn bộ doanh nghiệp chưa xác minh ICB L3 | Tạo một nhóm ICB trống cho mẫu cố định và ghép đúng kết quả. `peer_count = 5`, trung vị 0,80 lần, Q1 = 0,70 lần và Q3 = 1,00 lần. Ghi cảnh báo về ICB và dùng nhãn trung vị mẫu so sánh. |
-| 11 | Tập toàn ngành có một dòng chưa xác minh ICB L3 | Loại dòng đó trước khi nhóm và tính `peer_count`. Khi toàn bộ dòng đều chưa xác minh, không công bố trung vị toàn ngành. |
-| 12 | Mẫu `inclusive` chỉ còn doanh nghiệp mục tiêu với ATO bằng 0,80 lần | `peer_count = 1`, `industry_median = 0.80`, hai tứ phân vị trống và `gap = 0`. Cảnh báo rằng trung vị không cung cấp thông tin so sánh với doanh nghiệp khác. |
+        stats = compute_peer_stats(
+            vals,
+            inclusive_of_target=inclusive,
+            peer_set_id=peer_set_id,
+        )
+        warn = stats["warning"]
+        if gkey in icb_warnings:
+            warn = _append_warning(warn, icb_warnings[gkey])
 
----
+        codes = icb_codes_seen.get(gkey, set())
+        icb_out = icb_key if group_by_icb else (next(iter(codes)) if len(codes) == 1 else "")
+        mode_str = "inclusive" if inclusive else "exclusive"
+        src_parts = [f"peer_set={peer_set_id}", f"mode={mode_str}", f"peers={','.join(tickers)}"]
+        if scope_key:
+            src_parts.append(f"scope={scope_key}")
 
-## 7. Tài liệu tham khảo và liên kết trong Skill
+        benchmark_rows.append(
+            {
+                "year": yr,
+                "industry_icb_l3": icb_out,
+                "metric": metric,
+                "peer_set_id": peer_set_id,
+                "unit": unit,
+                "industry_median": stats["industry_median"],
+                "industry_q1": stats["industry_q1"],
+                "industry_q3": stats["industry_q3"],
+                "peer_count": stats["peer_count"],
+                "status": stats["status"],
+                "warning": warn,
+                "source": "; ".join(src_parts),
+            }
+        )
 
-- **Phân tích dữ liệu TCDN W7+8+9** (Học viện Ngân hàng — Bộ môn Công nghệ Tài chính): chuẩn mực so sánh trung vị, phân vị ngành và kiểm soát tính so sánh được.
-- **FinTech AI Session 1** & **Example Session1** (*Lumen Electronics*): phương pháp trình bày bảng đối chiếu benchmark và diễn giải vị thế doanh nghiệp.
-- Tham chiếu khi đối chiếu triển khai với đặc tả trên. [scripts/industry_benchmark.py](../scripts/industry_benchmark.py)
-- Tài liệu liên quan: [data_dictionary.md](data_dictionary.md), [financial_formulas.md](financial_formulas.md), [efficiency_ratios.md](efficiency_ratios.md), [assets/report_template.md](../assets/report_template.md).
+    # Bước 4: Điền cột benchmark vào từng dòng Ratio_Results (15 cột)
+    enriched_rows: List[Dict[str, Any]] = []
+    for row in raw_rows:
+        out = {col: row.get(col, "") for col in RATIO_RESULT_COLUMNS}
+        cid = str(out["company_id"]).strip()
+        cid_upper = cid.upper()
+
+        # Dữ liệu mô phỏng SIM_* không bao giờ so sánh với tập thật
+        if _is_simulated_company(cid, row):
+            out["industry_median"] = ""
+            out["industry_q1"] = ""
+            out["industry_q3"] = ""
+            out["peer_count"] = 0
+            out["peer_set_id"] = ""
+            out["gap"] = ""
+            out["warning"] = _append_warning(
+                str(out["warning"]),
+                "Dữ liệu mô phỏng (SIM_*); tách riêng khỏi tập benchmark ngành thật",
+            )
+            enriched_rows.append(out)
+            continue
+
+        yr = int(out["year"])
+        metric = str(out["metric"])
+        unit = str(out["unit"])
+        icb = str(out["industry_icb_l3"]).strip()
+        icb_key = icb if group_by_icb else ""
+        scope_key = str(row.get("statement_scope", "")).strip().lower() if group_by_statement_scope else ""
+        gkey = (yr, icb_key, metric, unit, scope_key)
+
+        members = pool.get(gkey, {})
+        if inclusive:
+            peer_vals = [v for v, _ in members.values()]
+        else:
+            peer_vals = [v for k, (v, _) in members.items() if k != cid_upper]
+
+        stats = compute_peer_stats(
+            peer_vals,
+            inclusive_of_target=inclusive,
+            peer_set_id=peer_set_id,
+        )
+
+        out["industry_median"] = stats["industry_median"]
+        out["industry_q1"] = stats["industry_q1"]
+        out["industry_q3"] = stats["industry_q3"]
+        out["peer_count"] = stats["peer_count"]
+        out["peer_set_id"] = peer_set_id if stats["peer_count"] > 0 else ""
+
+        # Chỉ tính gap khi cả value của DN (status == ok) và industry_median đều hợp lệ
+        val_num = _to_finite_float(out["value"])
+        med_num = _to_finite_float(stats["industry_median"])
+        if str(out["status"]).strip() == "ok" and val_num is not None and med_num is not None:
+            out["gap"] = val_num - med_num
+        else:
+            out["gap"] = ""
+
+        # Giữ nguyên status gốc của chỉ tiêu DN; chỉ nối thêm cảnh báo benchmark nếu cần
+        if stats["warning"]:
+            out["warning"] = _append_warning(str(out["warning"]), stats["warning"])
+        if gkey in icb_warnings:
+            out["warning"] = _append_warning(str(out["warning"]), icb_warnings[gkey])
+
+        enriched_rows.append(out)
+
+    return enriched_rows, benchmark_rows
+
+
+if __name__ == "__main__":
+    # Tự kiểm thử nhanh với ví dụ debt_to_equity (5 doanh nghiệp giả định) + 1 dòng SIM_*
+    demo_rows = [
+        {"company_id": "GMD", "year": 2025, "industry_icb_l3": "502060", "metric": "debt_to_equity", "value": 0.60, "unit": "times", "status": "ok", "warning": "", "source": "DEMO"},
+        {"company_id": "VSC", "year": 2025, "industry_icb_l3": "502060", "metric": "debt_to_equity", "value": 0.85, "unit": "times", "status": "ok", "warning": "", "source": "DEMO"},
+        {"company_id": "TMS", "year": 2025, "industry_icb_l3": "502060", "metric": "debt_to_equity", "value": 0.70, "unit": "times", "status": "ok", "warning": "", "source": "DEMO"},
+        {"company_id": "PVT", "year": 2025, "industry_icb_l3": "502060", "metric": "debt_to_equity", "value": 1.10, "unit": "times", "status": "ok", "warning": "", "source": "DEMO"},
+        {"company_id": "HAH", "year": 2025, "industry_icb_l3": "502060", "metric": "debt_to_equity", "value": 1.25, "unit": "times", "status": "ok", "warning": "", "source": "DEMO"},
+        {"company_id": "SIM_SOLV_FULL", "year": 2025, "industry_icb_l3": "DEMO", "metric": "debt_to_equity", "value": 9.99, "unit": "times", "status": "ok", "warning": "", "source": "SIM"},
+    ]
+    enriched, bench = apply_industry_benchmark(demo_rows)
+    print("=== Industry_Benchmark ===")
+    for b in bench:
+        print(b)
+    print("\n=== Ratio_Results (TMS & SIM) ===")
+    for r in enriched:
+        if r["company_id"] in ("TMS", "SIM_SOLV_FULL"):
+            print(
+                f"{r['company_id']:14s} | val={r['value']} | med={r['industry_median']} "
+                f"| Q1={r['industry_q1']} | Q3={r['industry_q3']} | n={r['peer_count']} | gap={r['gap']}"
+            )
