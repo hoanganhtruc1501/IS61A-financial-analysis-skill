@@ -3,14 +3,14 @@
 Triển khai đúng đặc tả tại:
 - references/horizontal_analysis.md
 - references/financial_formulas.md (Mục B.10)
-- references/data_dictionary.md (schema 15 cột Ratio_Results; period_start, period_end)
+- references/data_dictionary.md (schema 15 cột Ratio_Results; period_start, period_end, statement_scope, currency)
 
 Công thức chuẩn cho mỗi khoản mục tiền tệ X hợp lệ:
 1. horizontal_change_{X} = X_t - X_prev            (unit = "money", chuẩn VND)
 2. horizontal_growth_{X} = (X_t - X_prev) / X_prev (unit = "ratio", thập phân)
 3. trend_index_{X}       = X_t / X_base * 100      (unit = "index", gốc = 100)
 
-Giao diện chuẩn (DataFrame-first, đồng bộ với scripts/validate_data.py):
+Giao diện chuẩn (DataFrame-first, đồng bộ với scripts/validate_data.py và scripts/vertical_analysis.py):
 - Đầu vào: `financials_df` (pandas.DataFrame từ ValidationResult.sheets["Financials"] hoặc tương đương).
 - Đầu ra: `pandas.DataFrame` đúng 15 cột `Ratio_Results`, không ghi đè dữ liệu gốc.
 
@@ -20,11 +20,17 @@ Cập nhật theo review kỹ thuật:
 2. Chặn tính toán đối với mọi bản ghi trùng khóa `(company_id, year)` chưa được giải quyết
    (trả `NaN` với `status = invalid_input`, không tự chọn bản ghi đầu tiên).
 3. Truy vết đầy đủ nguồn dữ liệu (`source`) của kỳ hiện tại, kỳ trước (`t-1`) và năm gốc (`base_year`).
+4. Kiểm tra chặt chẽ `statement_scope` (`consolidated`/`separate`) và `currency` (mã ISO 3 ký tự)
+   cho cả hai kỳ trước khi so sánh: thiếu thông tin ở một hoặc cả hai kỳ -> `not_comparable`;
+   phạm vi BCTC hoặc đồng tiền sai quy định -> `invalid_input`.
+5. Giới hạn mặc định giai đoạn xuất kết quả `2021–2025` (thống nhất với `vertical_analysis.py`);
+   năm `2020` chỉ dùng làm dữ liệu hỗ trợ; cho phép mở rộng giai đoạn khi truyền `analysis_years` rõ ràng.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -69,7 +75,13 @@ DEFAULT_HORIZONTAL_ITEMS: List[str] = [
     "capex",
 ]
 
+# Phạm vi nghiên cứu mặc định của nhóm IS61A (năm 2020 chỉ hỗ trợ kỳ trước/tăng trưởng)
+DEFAULT_ANALYSIS_YEARS: Tuple[int, ...] = (2021, 2022, 2023, 2024, 2025)
+
 VALID_UNITS = {1, 1000, 1_000_000, 1_000_000_000}
+VALID_SCOPES = {"consolidated", "separate"}
+CURRENCY_ISO_RE = re.compile(r"^[A-Z]{3}$")
+
 VND_PER_DISPLAY_UNIT = 1_000_000  # 1 triệu VND = 1.000.000 VND
 FULL_YEAR_MIN_DAYS = 360  # Kỳ tài chính đủ 12 tháng (365–366 ngày, dung sai 360–366 ngày)
 FULL_YEAR_MAX_DAYS = 366
@@ -143,26 +155,67 @@ def _resolve_unit_multiplier(row: pd.Series) -> Tuple[Optional[float], str, str]
     return float(int(u_val)), "ok", ""
 
 
-def _get_norm_currency(row: pd.Series) -> str:
-    raw = row.get("currency", "")
-    return "" if _is_blank(raw) else str(raw).strip().upper()
+def _inspect_scope_info(row: pd.Series) -> Tuple[str, str, str]:
+    """Kiểm tra bắt buộc `statement_scope` (`consolidated` / `separate`).
+
+    Trả về `(scope_norm, status, message)` với `status` thuộc `{'ok', 'not_comparable', 'invalid_input'}`.
+    """
+    raw_scope = row.get("statement_scope") if "statement_scope" in row.index else None
+    if _is_blank(raw_scope):
+        return (
+            "",
+            "not_comparable",
+            "Thiếu thông tin phạm vi BCTC (statement_scope)",
+        )
+    if isinstance(raw_scope, (bool, int, float, np.number)):
+        return (
+            str(raw_scope).strip(),
+            "invalid_input",
+            f"Phạm vi BCTC sai quy định (statement_scope={raw_scope!r}; chỉ chấp nhận consolidated hoặc separate)",
+        )
+    scope_norm = str(raw_scope).strip().lower()
+    if scope_norm not in VALID_SCOPES:
+        return (
+            scope_norm,
+            "invalid_input",
+            f"Phạm vi BCTC sai quy định (statement_scope={raw_scope!r}; chỉ chấp nhận consolidated hoặc separate)",
+        )
+    return scope_norm, "ok", ""
 
 
-def _get_norm_scope(row: pd.Series) -> str:
-    raw = row.get("statement_scope", "")
-    return "" if _is_blank(raw) else str(raw).strip().lower()
+def _inspect_currency_info(row: pd.Series) -> Tuple[str, str, str]:
+    """Kiểm tra bắt buộc `currency` (mã ISO 3 ký tự như VND, USD).
+
+    Trả về `(curr_norm, status, message)` với `status` thuộc `{'ok', 'not_comparable', 'invalid_input'}`.
+    """
+    raw_curr = row.get("currency") if "currency" in row.index else None
+    if _is_blank(raw_curr):
+        return (
+            "",
+            "not_comparable",
+            "Thiếu thông tin đồng tiền (currency)",
+        )
+    if isinstance(raw_curr, (bool, int, float, np.number)):
+        return (
+            str(raw_curr).strip(),
+            "invalid_input",
+            f"Mã đồng tiền sai quy định (currency={raw_curr!r}; kỳ vọng mã ISO 3 ký tự như VND, USD)",
+        )
+    curr_norm = str(raw_curr).strip().upper()
+    if not CURRENCY_ISO_RE.match(curr_norm):
+        return (
+            curr_norm,
+            "invalid_input",
+            f"Mã đồng tiền sai quy định (currency={raw_curr!r}; kỳ vọng mã ISO 3 ký tự như VND, USD)",
+        )
+    return curr_norm, "ok", ""
 
 
 def _inspect_period_info(row: pd.Series) -> Dict[str, Any]:
     """Đánh giá độ dài kỳ báo cáo theo đúng schema Excel (`period_start`, `period_end`).
 
     Hỗ trợ fallback `period_months` nếu hai trường ngày đều trống.
-    Trả về dict gồm:
-    - status: 'ok' | 'not_comparable' | 'invalid_input'
-    - days: số ngày bao gồm cả ngày đầu và ngày cuối (nếu có đủ period_start và period_end)
-    - start: Timestamp hoặc None
-    - end: Timestamp hoặc None
-    - message: diễn giải chi tiết khi có lỗi hoặc kỳ bất thường
+    Trả về dict gồm `status` ('ok' | 'not_comparable' | 'invalid_input'), `days`, `start`, `end`, `message`.
     """
     has_start_col = "period_start" in row.index
     has_end_col = "period_end" in row.index
@@ -274,56 +327,87 @@ def _check_pair_comparability(
     curr_year: int,
     ref_label: str,
 ) -> Tuple[str, str]:
-    """Kiểm tra tính so sánh được giữa kỳ hiện tại và kỳ đối chiếu (độ dài kỳ, phạm vi, đồng tiền).
+    """Kiểm tra tính so sánh được giữa kỳ hiện tại và kỳ đối chiếu (độ dài kỳ, phạm vi BCTC, đồng tiền).
+
+    Bắt buộc xác minh cả `statement_scope` và `currency` ở cả hai kỳ:
+    - Hai kỳ cùng thiếu `statement_scope` hoặc cùng thiếu `currency` -> `not_comparable`.
+    - Một hoặc cả hai kỳ có `statement_scope` / `currency` / ngày kỳ báo cáo sai quy định -> `invalid_input`.
+    - Hai kỳ khác độ dài, khác ngày kết thúc năm tài chính, khác phạm vi hoặc khác đồng tiền -> `not_comparable`.
 
     Trả về `(status, message)` với status thuộc `{'ok', 'not_comparable', 'invalid_input'}`.
     """
     p_t = _inspect_period_info(row_t)
     p_r = _inspect_period_info(row_ref)
 
+    sc_t, sc_st_t, sc_msg_t = _inspect_scope_info(row_t)
+    sc_r, sc_st_r, sc_msg_r = _inspect_scope_info(row_ref)
+
+    cu_t, cu_st_t, cu_msg_t = _inspect_currency_info(row_t)
+    cu_r, cu_st_r, cu_msg_r = _inspect_currency_info(row_ref)
+
+    # 1. Thu thập lỗi sai quy định (invalid_input)
+    inv_msgs: List[str] = []
     if p_t["status"] == "invalid_input":
-        return "invalid_input", f"Kỳ {curr_year}: {p_t['message']}"
+        inv_msgs.append(f"Kỳ {curr_year}: {p_t['message']}")
     if p_r["status"] == "invalid_input":
-        return "invalid_input", f"Kỳ {ref_label}: {p_r['message']}"
+        inv_msgs.append(f"Kỳ {ref_label}: {p_r['message']}")
+    if sc_st_t == "invalid_input":
+        inv_msgs.append(f"Kỳ {curr_year}: {sc_msg_t}")
+    if sc_st_r == "invalid_input":
+        inv_msgs.append(f"Kỳ {ref_label}: {sc_msg_r}")
+    if cu_st_t == "invalid_input":
+        inv_msgs.append(f"Kỳ {curr_year}: {cu_msg_t}")
+    if cu_st_r == "invalid_input":
+        inv_msgs.append(f"Kỳ {ref_label}: {cu_msg_r}")
+
+    # 2. Thu thập lỗi không thể so sánh (not_comparable)
+    nc_msgs: List[str] = []
 
     if p_t["status"] == "not_comparable" or p_r["status"] == "not_comparable":
-        parts = []
+        p_parts = []
         if p_t["status"] == "not_comparable":
-            parts.append(f"Kỳ {curr_year}: {p_t['message']}")
+            p_parts.append(f"Kỳ {curr_year}: {p_t['message']}")
         if p_r["status"] == "not_comparable":
-            parts.append(f"Kỳ {ref_label}: {p_r['message']}")
-        return "not_comparable", "Không thể so sánh các kỳ có độ dài không tương đương; " + "; ".join(parts)
-
-    # Nếu cả hai kỳ đều có period_end -> kiểm tra cùng ngày chốt năm tài chính (chặn lệch 31/12 vs 30/06)
-    if p_t["end"] is not None and p_r["end"] is not None:
-        if not _same_fiscal_month_day(p_t["end"], p_r["end"]):
-            return (
-                "not_comparable",
-                f"Khác ngày kết thúc kỳ tài chính giữa kỳ {curr_year} ({p_t['end'].date()}) "
-                f"và kỳ {ref_label} ({p_r['end'].date()})",
-            )
-
-    # Kiểm tra đồng nhất phạm vi BCTC (consolidated vs separate)
-    scope_t = _get_norm_scope(row_t)
-    scope_r = _get_norm_scope(row_ref)
-    if scope_t and scope_r and scope_t != scope_r:
-        return "not_comparable", f"Khác phạm vi BCTC giữa kỳ {curr_year} ({scope_t}) và kỳ {ref_label} ({scope_r})"
-    if bool(scope_t) != bool(scope_r):
-        return (
-            "not_comparable",
-            f"Thiếu xác nhận phạm vi BCTC ở một trong hai kỳ ({scope_t or 'blank'} vs {scope_r or 'blank'})",
+            p_parts.append(f"Kỳ {ref_label}: {p_r['message']}")
+        nc_msgs.append("Không thể so sánh các kỳ có độ dài không tương đương (" + "; ".join(p_parts) + ")")
+    elif p_t["end"] is not None and p_r["end"] is not None and not _same_fiscal_month_day(p_t["end"], p_r["end"]):
+        nc_msgs.append(
+            f"Khác ngày kết thúc kỳ tài chính giữa kỳ {curr_year} ({p_t['end'].date()}) "
+            f"và kỳ {ref_label} ({p_r['end'].date()})"
         )
 
-    # Kiểm tra đồng nhất đồng tiền
-    curr_t = _get_norm_currency(row_t)
-    curr_r = _get_norm_currency(row_ref)
-    if curr_t and curr_r and curr_t != curr_r:
-        return "not_comparable", f"Khác đồng tiền giữa kỳ {curr_year} ({curr_t}) và kỳ {ref_label} ({curr_r})"
-    if bool(curr_t) != bool(curr_r):
-        return (
-            "not_comparable",
-            f"Thiếu đồng tiền ở một trong hai kỳ ({curr_t or 'blank'} vs {curr_r or 'blank'})",
+    if sc_st_t == "not_comparable" and sc_st_r == "not_comparable":
+        nc_msgs.append(
+            f"Cả kỳ {curr_year} và kỳ {ref_label} đều thiếu phạm vi BCTC (statement_scope); "
+            "cần xác minh consolidated/separate trước khi so sánh"
         )
+    elif sc_st_t == "not_comparable" or sc_st_r == "not_comparable":
+        nc_msgs.append(
+            f"Thiếu xác nhận phạm vi BCTC ở một trong hai kỳ "
+            f"(kỳ {curr_year}: {sc_t or 'blank'} vs kỳ {ref_label}: {sc_r or 'blank'})"
+        )
+    elif sc_st_t == "ok" and sc_st_r == "ok" and sc_t != sc_r:
+        nc_msgs.append(f"Khác phạm vi BCTC giữa kỳ {curr_year} ({sc_t}) và kỳ {ref_label} ({sc_r})")
+
+    if cu_st_t == "not_comparable" and cu_st_r == "not_comparable":
+        nc_msgs.append(
+            f"Cả kỳ {curr_year} và kỳ {ref_label} đều thiếu đồng tiền (currency); "
+            "cần xác minh đơn vị tiền tệ trước khi so sánh"
+        )
+    elif cu_st_t == "not_comparable" or cu_st_r == "not_comparable":
+        nc_msgs.append(
+            f"Thiếu thông tin đồng tiền ở một trong hai kỳ "
+            f"(kỳ {curr_year}: {cu_t or 'blank'} vs kỳ {ref_label}: {cu_r or 'blank'})"
+        )
+    elif cu_st_t == "ok" and cu_st_r == "ok" and cu_t != cu_r:
+        nc_msgs.append(f"Khác đồng tiền giữa kỳ {curr_year} ({cu_t}) và kỳ {ref_label} ({cu_r})")
+
+    # Ưu tiên: nếu có không tương thích / thiếu thông tin so sánh -> not_comparable;
+    # nếu chỉ vi phạm định dạng/giá trị hợp lệ -> invalid_input (đồng bộ vertical_analysis.py)
+    if nc_msgs:
+        return "not_comparable", "; ".join(nc_msgs + inv_msgs)
+    if inv_msgs:
+        return "invalid_input", "; ".join(inv_msgs)
 
     return "ok", ""
 
@@ -335,9 +419,13 @@ def _convert_to_vnd_if_possible(
     year: int,
     fx_rates: Optional[Dict[Tuple[str, int], float]],
 ) -> Tuple[Optional[float], bool, str]:
-    """Quy đổi giá trị từ đồng tiền gốc sang VND nếu có tỷ giá xác minh."""
-    if currency in ("", "VND"):
+    """Quy đổi giá trị từ đồng tiền gốc sang VND nếu có tỷ giá xác minh.
+    Không mặc định đồng tiền trống là VND.
+    """
+    if currency == "VND":
         return val_base_curr, True, ""
+    if not currency:
+        return None, False, "Thiếu thông tin đồng tiền (currency); không mặc định là VND"
     if fx_rates:
         rate = fx_rates.get((company_id, year))
         if rate is None:
@@ -386,8 +474,8 @@ def _build_traceable_source(
 ) -> str:
     """Xây dựng chuỗi `source` truy vết đầy đủ nguồn dữ liệu của kỳ hiện tại, kỳ trước và năm gốc.
 
-    Vẫn giữ các token chuẩn (`scope=...`, `prev_year=...`, `base_year=...`, `vnd_per_display_unit=...`)
-    để tương thích tuyệt đối với `industry_benchmark.py` và `generate_report.py`.
+    Chỉ gắn thẻ `scope=<consolidated|separate>` khi phạm vi đã được xác minh hợp lệ để
+    tương thích an toàn với `industry_benchmark.py` và `generate_report.py`.
     """
     src_t = _format_single_source(row_t, dup_t)
     src_prev = _format_single_source(row_prev, dup_prev)
@@ -399,16 +487,19 @@ def _build_traceable_source(
         f"base({base_year})={src_base}",
     ]
 
-    # Ghi phạm vi BCTC để industry_benchmark.py nhận diện chuẩn xác
     ref_row = row_base if metric_kind == "trend" else row_prev
-    scope_t = _get_norm_scope(row_t) if row_t is not None else ""
-    scope_ref = _get_norm_scope(ref_row) if ref_row is not None else ""
-    if scope_t and (not scope_ref or scope_t == scope_ref):
-        parts.append(f"scope={scope_t}")
-    elif scope_t and scope_ref and scope_t != scope_ref:
-        ref_yr = base_year if metric_kind == "trend" else prev_year
-        parts.append(f"scope_{curr_year}={scope_t}")
-        parts.append(f"scope_{ref_yr}={scope_ref}")
+    sc_t, sc_st_t, _ = _inspect_scope_info(row_t) if row_t is not None else ("", "not_comparable", "")
+    sc_ref, sc_st_ref, _ = _inspect_scope_info(ref_row) if ref_row is not None else ("", "not_comparable", "")
+
+    if sc_st_t == "ok" and sc_st_ref == "ok":
+        if sc_t == sc_ref:
+            parts.append(f"scope={sc_t}")
+        else:
+            ref_yr = base_year if metric_kind == "trend" else prev_year
+            parts.append(f"scope_{curr_year}={sc_t}")
+            parts.append(f"scope_{ref_yr}={sc_ref}")
+    elif sc_st_t == "ok" and ref_row is None:
+        parts.append(f"scope={sc_t}")
 
     if metric_kind == "change":
         parts.append(f"prev_year={prev_year}")
@@ -485,7 +576,8 @@ def run_horizontal_analysis(
     - financials_df: DataFrame chuẩn hóa từ `validate_data.py` (hoặc tương đương).
     - items: danh sách khoản mục tiền tệ cần phân tích (mặc định 15 khoản mục chuẩn).
     - base_year: năm gốc cố định cho `trend_index` (mặc định `2021`).
-    - analysis_years: danh sách năm xuất kết quả (mặc định mọi năm >= `base_year` có trong dữ liệu).
+    - analysis_years: danh sách năm xuất kết quả (mặc định `2021–2025`, thống nhất với `vertical_analysis.py`;
+      năm `2020` chỉ dùng làm dữ liệu hỗ trợ kỳ trước; truyền rõ `analysis_years` để mở rộng giai đoạn).
     - include_base_year_row: True để xuất cả năm gốc (`trend_index = 100` nếu X_base > 0).
     - fx_rates: từ điển tỷ giá có nguồn xác minh `{(company_id_or_currency, year): rate_to_vnd}`.
     - require_vnd_for_money: True (mặc định theo Mục 8) — `horizontal_change` lưu theo VND; nếu ngoại tệ
@@ -507,7 +599,7 @@ def run_horizontal_analysis(
         return pd.DataFrame(columns=RATIO_RESULT_COLUMNS)
     df["_yr"] = df["_yr"].astype(int)
 
-    # Tách rạch ròi bản ghi hợp lệ (khóa duy nhất) và nhóm khóa bị trùng (CHẶN tính toán)
+    # Giữ toàn bộ năm (kể cả năm 2020 hỗ trợ) trong chỉ mục trước khi lọc năm xuất kết quả
     row_index: Dict[Tuple[str, int], pd.Series] = {}
     dup_groups: Dict[Tuple[str, int], pd.DataFrame] = {}
     years_by_company: Dict[str, List[int]] = {}
@@ -521,15 +613,19 @@ def run_horizontal_analysis(
         else:
             row_index[(cid_s, yr_i)] = grp.iloc[0]
 
+    # Xác định tập năm xuất kết quả: mặc định 2021–2025; mở rộng khi người dùng truyền analysis_years rõ ràng
+    if analysis_years is not None:
+        target_year_set = {int(y) for y in analysis_years}
+    else:
+        target_year_set = set(DEFAULT_ANALYSIS_YEARS)
+        if not include_base_year_row:
+            target_year_set.discard(int(base_year))
+
     results: List[Dict[str, Any]] = []
 
     for cid in sorted(years_by_company.keys()):
         avail_years = sorted(years_by_company[cid])
-        if analysis_years is not None:
-            yr_set = set(int(y) for y in analysis_years)
-            eval_years = [y for y in avail_years if y in yr_set]
-        else:
-            eval_years = [y for y in avail_years if y > base_year or (include_base_year_row and y == base_year)]
+        eval_years = [y for y in avail_years if y in target_year_set]
 
         row_base = row_index.get((cid, base_year))
         dup_base = dup_groups.get((cid, base_year))
@@ -540,10 +636,9 @@ def run_horizontal_analysis(
             row_prev = row_index.get((cid, yr - 1))
             dup_prev = dup_groups.get((cid, yr - 1))
 
-            # Lấy industry_icb_l3 nếu nhất quán (trống nếu chưa xác minh hoặc xung đột trùng khóa)
             if row_t is not None:
                 icb = "" if _is_blank(row_t.get("industry_icb_l3")) else str(row_t.get("industry_icb_l3")).strip()
-                curr_t = _get_norm_currency(row_t)
+                curr_t, _, _ = _inspect_currency_info(row_t)
             else:
                 icb_vals = {
                     str(v).strip()
@@ -733,7 +828,7 @@ def build_horizontal_summary_table(
     financials_df: pd.DataFrame,
     company_id: str,
     items: Optional[Sequence[str]] = None,
-    years: Sequence[int] = (2021, 2022, 2023, 2024, 2025),
+    years: Sequence[int] = DEFAULT_ANALYSIS_YEARS,
     display_divisor: float = 1_000_000_000.0,
 ) -> pd.DataFrame:
     """Tạo bảng tổng hợp khoản mục × năm (giá trị gốc, chênh lệch, YoY %, chỉ số xu hướng)
