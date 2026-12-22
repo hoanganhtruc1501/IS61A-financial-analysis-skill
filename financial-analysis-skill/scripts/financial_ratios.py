@@ -1,21 +1,24 @@
 """
-scripts/financial_ratios.py
+financial-analysis-skill/scripts/financial_ratios.py
 
-Tính 51 mã chỉ tiêu chuẩn theo financial_formulas.md & data_dictionary.md
-(Nhóm 1, 2, 3, 4, 5, 7, 9 và 11) và cung cấp helper dùng chung cho
-cash_flow_analysis.py, dupont_analysis.py.
+Tính 51 mã chỉ tiêu tài chính (Nhóm 1, 2, 3, 4, 5, 7, 9 và 11) theo
+references/financial_formulas.md, references/data_dictionary.md và đồng bộ
+trực tiếp với kết quả kiểm tra từ scripts/validate_data.py.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
 
-# Đúng thứ tự 15 cột theo data_dictionary.md mục 9.2
-RATIO_RESULTS_COLUMNS: list[str] = [
+# =============================================================================
+# HẰNG SỐ CHUẨN SCHEMA & 7 MÃ TRẠNG THÁI (ĐỒNG BỘ VỚI validate_data.py)
+# =============================================================================
+
+RATIO_RESULTS_COLUMNS: List[str] = [
     "company_id",
     "year",
     "industry_icb_l3",
@@ -33,160 +36,189 @@ RATIO_RESULTS_COLUMNS: list[str] = [
     "source",
 ]
 
-# Đúng 6 mã status chuẩn theo data_dictionary.md mục 9.2
 STATUS_OK = "ok"
 STATUS_MISSING = "missing_input"
 STATUS_ZERO_DENOM = "zero_denominator"
 STATUS_INVALID_DENOM = "invalid_denominator"
+STATUS_INVALID_INPUT = "invalid_input"
 STATUS_NOT_COMPARABLE = "not_comparable"
 STATUS_NOT_APPLICABLE = "not_applicable"
 
-DAYS_PER_YEAR: float = 365.0
-RECON_REL_TOL: float = 1e-6
-RECON_ABS_TOL: float = 1e-6
-
-# Các cột tiền tệ trong Financials cần nhân hệ số `unit` nếu chưa chuẩn hóa trước
-FINANCIAL_MONETARY_COLUMNS: set[str] = {
-    "revenue", "credit_sales", "purchases", "cogs", "gross_profit",
-    "selling_expenses", "admin_expenses", "financial_revenue",
-    "financial_expenses", "interest_expense", "profit_before_tax",
-    "income_tax", "net_income", "net_income_parent", "ebit",
-    "depreciation_amortization", "ebitda",
-    "assets_begin", "assets_end", "current_assets", "non_current_assets",
-    "cash", "short_term_investments", "inventory_begin", "inventory_end",
-    "receivables_begin", "receivables_end", "payables_begin", "payables_end",
-    "net_ppe_begin", "net_ppe_end", "total_liabilities",
-    "current_liabilities", "non_current_liabilities", "short_term_debt",
-    "long_term_debt", "total_debt", "lease_liabilities",
-    "equity_begin", "equity_end", "equity_parent_begin", "equity_parent_end",
-    "operating_cash_flow", "investing_cash_flow", "financing_cash_flow",
-    "capex", "dividends_paid", "net_cash_flow", "cash_begin", "cash_end",
-    "fx_effect_on_cash",
-}
-
-TRANSPORT_MONETARY_COLUMNS: set[str] = {
-    "segment_revenue", "segment_profit", "fuel_expense",
-}
-
-YOY_METRICS: list[tuple[str, str]] = [
-    ("revenue_growth", "revenue"),
-    ("net_income_growth", "net_income"),
-    ("asset_growth", "assets_end"),
-    ("equity_growth", "equity_end"),
-    ("ocf_growth", "operating_cash_flow"),
+VALID_STATUSES: List[str] = [
+    STATUS_OK,
+    STATUS_MISSING,
+    STATUS_ZERO_DENOM,
+    STATUS_INVALID_DENOM,
+    STATUS_INVALID_INPUT,
+    STATUS_NOT_COMPARABLE,
+    STATUS_NOT_APPLICABLE,
 ]
 
+VALID_UNITS: Set[int] = {1, 1000, 1_000_000, 1_000_000_000}
+
+# Mã phân khúc đại diện toàn doanh nghiệp -> KHÔNG gắn hậu tố __<segment_id>
+COMPANY_WIDE_SEGMENT_IDS: Set[str] = {
+    "",
+    "ALL",
+    "TOTAL",
+    "WHOLE",
+    "COMPANY",
+    "CONSOLIDATED",
+}
+
+FINANCIAL_MONETARY_COLUMNS: List[str] = [
+    "revenue", "net_income", "operating_cash_flow", "assets_begin", "assets_end",
+    "equity_begin", "equity_end", "credit_sales", "purchases", "cogs", "gross_profit",
+    "selling_expenses", "admin_expenses", "financial_revenue", "financial_expenses",
+    "interest_expense", "profit_before_tax", "income_tax", "net_income_parent",
+    "ebit", "depreciation_amortization", "ebitda", "current_assets",
+    "non_current_assets", "cash", "short_term_investments", "inventory_begin",
+    "inventory_end", "receivables_begin", "receivables_end", "payables_begin",
+    "payables_end", "net_ppe_begin", "net_ppe_end", "total_liabilities",
+    "current_liabilities", "non_current_liabilities", "short_term_debt",
+    "long_term_debt", "total_debt", "lease_liabilities", "equity_parent_begin",
+    "equity_parent_end", "investing_cash_flow", "financing_cash_flow", "capex",
+    "dividends_paid", "net_cash_flow", "cash_begin", "cash_end", "fx_effect_on_cash",
+]
+
+TRANSPORT_MONETARY_COLUMNS: List[str] = [
+    "segment_revenue", "segment_profit", "fuel_expense",
+]
+
+# Các nhóm chỉ tiêu chịu ảnh hưởng trực tiếp khi kỳ báo cáo không phải 12 tháng chuẩn
+ANNUAL_FLOW_METRICS: Set[str] = {
+    "ROA", "ROE", "ROE_PARENT", "ATO", "fixed_asset_turnover",
+    "inventory_turnover", "receivables_turnover", "payables_turnover",
+    "receivables_turnover_credit", "payables_turnover_credit",
+    "DSO", "DIO", "DPO", "CCC", "DSO_CREDIT", "DPO_CREDIT", "CCC_CREDIT",
+    "net_debt_to_ebitda", "revenue_growth", "net_income_growth",
+    "asset_growth", "equity_growth", "ocf_growth", "revenue_cagr",
+    "ocf_to_debt", "FCF", "EM", "ROE_DUPONT",
+}
+
+NON_ANNUAL_ISSUE_CODES: Set[str] = {
+    "NON_ANNUAL_PERIOD_LENGTH",
+    "PERIOD_BOUNDARY_MISMATCH",
+    "INVALID_PERIOD_RANGE",
+}
+
 
 # =============================================================================
-# HELPER DÙNG CHUNG
+# HÀM TIỆN ÍCH DÙNG CHUNG (EXPORT CHO cash_flow_analysis & dupont_analysis)
 # =============================================================================
 
-def is_valid_number(val: Any) -> bool:
-    if val is None or isinstance(val, bool):
-        return False
+def is_blank(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, float) and math.isnan(val):
+        return True
+    if isinstance(val, str) and val.strip() == "":
+        return True
     try:
-        num = float(val)
+        if pd.isna(val):
+            return True
     except (TypeError, ValueError):
-        return False
-    return math.isfinite(num)
+        pass
+    return False
 
 
-def get_num(row: pd.Series | dict[str, Any], col: str) -> Optional[float]:
-    val = row[col] if (isinstance(row, pd.Series) and col in row.index) else (
-        row.get(col) if isinstance(row, dict) else None
-    )
-    return float(val) if is_valid_number(val) else None
+def parse_numeric_strict(val: Any) -> Tuple[Optional[float], Optional[str]]:
+    """
+    Chuyển giá trị sang float hữu hạn.
+    Trả về (value, error_kind):
+      - (None, "missing") nếu rỗng/NaN
+      - (None, "invalid") nếu không phải số, boolean hoặc non-finite (inf/-inf)
+      - (float, None) nếu hợp lệ
+    """
+    if is_blank(val):
+        return None, "missing"
+    if isinstance(val, bool):
+        return None, "invalid"
+    if isinstance(val, (int, float, np.integer, np.floating)):
+        fval = float(val)
+        return (fval, None) if math.isfinite(fval) else (None, "invalid")
+    s = str(val).strip().replace(",", "")
+    try:
+        fval = float(s)
+    except ValueError:
+        return None, "invalid"
+    return (fval, None) if math.isfinite(fval) else (None, "invalid")
 
 
-def get_str(row: pd.Series | dict[str, Any], col: str) -> Optional[str]:
-    val = row[col] if (isinstance(row, pd.Series) and col in row.index) else (
-        row.get(col) if isinstance(row, dict) else None
-    )
-    if val is None or (isinstance(val, float) and math.isnan(val)):
-        return None
-    text = str(val).strip()
-    return text if text and text.lower() != "nan" else None
+def parse_date_strict(val: Any) -> Tuple[Optional[pd.Timestamp], Optional[str]]:
+    """Chuyển ngày sang pd.Timestamp; trả (None, 'missing') hoặc (None, 'invalid')."""
+    if is_blank(val):
+        return None, "missing"
+    ts = pd.to_datetime(val, errors="coerce")
+    if pd.isna(ts):
+        return None, "invalid"
+    return pd.Timestamp(ts), None
 
 
-def join_warnings(*messages: Optional[str]) -> Optional[str]:
-    cleaned: list[str] = []
-    for msg in messages:
-        if msg:
-            text = str(msg).strip()
-            if text and text not in cleaned:
-                cleaned.append(text)
+def join_warnings(*parts: Optional[str]) -> Optional[str]:
+    cleaned: List[str] = []
+    for p in parts:
+        if p is not None:
+            s = str(p).strip()
+            if s and s not in cleaned:
+                cleaned.append(s)
     return "; ".join(cleaned) if cleaned else None
 
 
-def compute_average(begin: Optional[float], end: Optional[float]) -> Optional[float]:
-    if begin is None or end is None:
-        return None
-    return (begin + end) / 2.0
-
-
-def normalize_monetary_units(
-    df: pd.DataFrame,
-    monetary_cols: Iterable[str] = FINANCIAL_MONETARY_COLUMNS,
-) -> pd.DataFrame:
+def resolve_fx_rate_to_vnd(
+    row: pd.Series,
+    currency: str,
+    year: int,
+    fx_rates_to_vnd: Optional[Dict[Any, float]] = None,
+) -> Tuple[Optional[float], Optional[str]]:
     """
-    Nhân các cột tiền tệ với cột `unit` đúng 1 lần (khi đầu vào chưa được validate_data.py chuẩn hóa).
-    Không nhân stock_price, shares_outstanding, eps hoặc biến sản lượng.
+    Tìm tỷ giá xác minh quy đổi từ `currency` sang VND.
+    Ưu tiên cột `fx_rate_to_vnd` trên dòng dữ liệu, sau đó tra `fx_rates_to_vnd`.
     """
-    out = df.copy()
-    if "unit" not in out.columns:
-        return out
-    unit_series = pd.to_numeric(out["unit"], errors="coerce").fillna(1.0)
-    for col in monetary_cols:
-        if col in out.columns:
-            out[col] = pd.to_numeric(out[col], errors="coerce") * unit_series
-    out["unit"] = 1
-    return out
+    if currency == "VND":
+        return 1.0, None
 
+    if "fx_rate_to_vnd" in row.index and not is_blank(row.get("fx_rate_to_vnd")):
+        rate, err = parse_numeric_strict(row.get("fx_rate_to_vnd"))
+        if err == "invalid" or rate is None or rate <= 0:
+            return None, "invalid"
+        return rate, None
 
-def safe_divide(
-    numerator: Optional[float],
-    denominator: Optional[float],
-    *,
-    require_positive_denom: bool = True,
-    require_positive_num: bool = False,
-    require_non_negative_num: bool = False,
-    denom_label: str = "mẫu số",
-    num_label: str = "tử số",
-) -> tuple[Optional[float], str, Optional[str]]:
-    if numerator is None or denominator is None:
-        return None, STATUS_MISSING, f"Thiếu đầu vào ({num_label} hoặc {denom_label})"
-    if denominator == 0:
-        return None, STATUS_ZERO_DENOM, f"{denom_label} bằng 0"
-    if require_positive_denom and denominator < 0:
-        return None, STATUS_INVALID_DENOM, f"{denom_label} âm ({denominator})"
-    if require_positive_num and numerator <= 0:
-        return None, STATUS_NOT_COMPARABLE, f"{num_label} không dương ({numerator}), cần xác minh nguồn"
-    if require_non_negative_num and numerator < 0:
-        return None, STATUS_NOT_COMPARABLE, f"{num_label} âm bất thường ({numerator})"
-    result = numerator / denominator
-    if not math.isfinite(result):
-        return None, STATUS_NOT_COMPARABLE, "Kết quả phép chia không hữu hạn"
-    return result, STATUS_OK, None
+    if fx_rates_to_vnd:
+        for key in ((currency, year), (currency.upper(), year), currency, currency.upper()):
+            if key in fx_rates_to_vnd:
+                rate, err = parse_numeric_strict(fx_rates_to_vnd[key])
+                if err == "invalid" or rate is None or rate <= 0:
+                    return None, "invalid"
+                return rate, None
+
+    return None, "missing"
 
 
 def make_result_row(
-    company_id: Any,
-    year: Any,
+    *,
+    company_id: str,
+    year: int,
+    industry_icb_l3: Any,
     metric: str,
     value: Optional[float],
     unit: str,
     status: str,
-    *,
-    industry_icb_l3: Optional[str] = None,
-    source: Optional[str] = None,
     warning: Optional[str] = None,
-) -> dict[str, Any]:
-    """Tạo 1 dòng kết quả chuẩn 15 cột Ratio_Results (cột benchmark để trống)."""
-    final_val = float(value) if (status == STATUS_OK and is_valid_number(value)) else np.nan
+    source: Any = None,
+) -> Dict[str, Any]:
+    """Tạo 1 bản ghi chuẩn 15 cột Ratio_Results (6 cột benchmark để trống)."""
+    if status not in VALID_STATUSES:
+        raise ValueError(f"status không hợp lệ: {status!r}. Chỉ chấp nhận {VALID_STATUSES}.")
+    final_val = float(value) if (status == STATUS_OK and value is not None and math.isfinite(float(value))) else np.nan
+    if status == STATUS_OK and math.isnan(final_val):
+        status = STATUS_INVALID_INPUT
+        warning = join_warnings(warning, "Giá trị tính toán không hữu hạn (NaN/inf)")
+
     return {
-        "company_id": company_id,
-        "year": int(year) if is_valid_number(year) else year,
-        "industry_icb_l3": industry_icb_l3,
+        "company_id": str(company_id).strip(),
+        "year": int(year),
+        "industry_icb_l3": None if is_blank(industry_icb_l3) else str(industry_icb_l3).strip(),
         "metric": metric,
         "value": final_val,
         "unit": unit,
@@ -198,679 +230,1490 @@ def make_result_row(
         "gap": np.nan,
         "status": status,
         "warning": warning,
-        "source": source,
+        "source": None if is_blank(source) else str(source).strip(),
     }
 
 
-def get_scope_key(row: pd.Series | dict[str, Any]) -> str:
-    val = get_str(row, "statement_scope")
-    if not val:
-        return "unspecified"
-    low = val.lower()
-    if any(k in low for k in ("consolidated", "hop_nhat", "hợp nhất")):
-        return "consolidated"
-    if any(k in low for k in ("separate", "rieng", "riêng", "standalone")):
-        return "separate"
-    return low
+def safe_divide(
+    numerator: Optional[float],
+    denominator: Optional[float],
+    *,
+    require_positive_denom: bool = False,
+    allow_negative_num: bool = True,
+    num_name: str = "tử số",
+    denom_name: str = "mẫu số",
+) -> Tuple[Optional[float], str, Optional[str]]:
+    """Phép chia an toàn có phân loại đủ 7 mã trạng thái."""
+    if numerator is None or denominator is None:
+        missing = []
+        if numerator is None:
+            missing.append(num_name)
+        if denominator is None:
+            missing.append(denom_name)
+        return None, STATUS_MISSING, f"Thiếu dữ liệu đầu vào: {', '.join(missing)}"
+
+    if not (math.isfinite(numerator) and math.isfinite(denominator)):
+        return None, STATUS_INVALID_INPUT, f"Giá trị không hữu hạn ở {num_name}/{denom_name}"
+
+    if not allow_negative_num and numerator < 0:
+        return None, STATUS_INVALID_INPUT, f"{num_name} âm bất thường ({numerator:g})"
+
+    if denominator == 0:
+        return None, STATUS_ZERO_DENOM, f"{denom_name} bằng 0"
+
+    if require_positive_denom and denominator < 0:
+        return None, STATUS_INVALID_DENOM, f"{denom_name} âm ({denominator:g}), tỷ số không có ý nghĩa phân tích"
+
+    result = numerator / denominator
+    if not math.isfinite(result):
+        return None, STATUS_INVALID_INPUT, "Kết quả phép chia không hữu hạn"
+    return result, STATUS_OK, None
 
 
-def get_money_unit_label(row: pd.Series | dict[str, Any], default: str = "money") -> str:
-    """Xác định nhãn đơn vị tiền tệ cho các chỉ tiêu dạng money (VD: VND nếu đã chuẩn hóa về unit=1)."""
-    currency = get_str(row, "currency")
-    unit_factor = get_num(row, "unit")
-    if currency and (unit_factor is None or unit_factor == 1.0):
-        return currency
-    return default
+def compute_average(
+    begin_val: Optional[float],
+    end_val: Optional[float],
+    *,
+    field_label: str = "số dư",
+    allow_negative_components: bool = False,
+    check_sign_flip: bool = False,
+) -> Tuple[Optional[float], str, Optional[str]]:
+    """
+    Tính số dư bình quân (begin + end) / 2.
+    - Thiếu đầu kỳ hoặc cuối kỳ -> missing_input (KHÔNG thay bằng số cuối kỳ).
+    - Nếu allow_negative_components=False và begin < 0 hoặc end < 0 -> invalid_input
+      (kể cả khi bình quân > 0).
+    - Nếu check_sign_flip=True (VCSH): đầu/cuối đổi dấu -> not_comparable.
+    """
+    if begin_val is None or end_val is None:
+        return None, STATUS_MISSING, f"Thiếu số đầu kỳ hoặc cuối kỳ của {field_label}"
+    if not (math.isfinite(begin_val) and math.isfinite(end_val)):
+        return None, STATUS_INVALID_INPUT, f"Giá trị không hữu hạn ở {field_label}"
+    if not allow_negative_components and (begin_val < 0 or end_val < 0):
+        return (
+            None,
+            STATUS_INVALID_INPUT,
+            f"Số dư thành phần {field_label} âm bất thường (begin={begin_val:g}, end={end_val:g})",
+        )
+
+    avg = (begin_val + end_val) / 2.0
+    if check_sign_flip and (begin_val * end_val < 0):
+        return (
+            avg,
+            STATUS_NOT_COMPARABLE,
+            f"{field_label} đổi dấu giữa đầu kỳ ({begin_val:g}) và cuối kỳ ({end_val:g}); giá trị bình quân={avg:g}",
+        )
+    return avg, STATUS_OK, None
+
+
+# =============================================================================
+# TÍCH HỢP KẾT QUẢ KIỂM TRA TỪ validate_data.py
+# =============================================================================
+
+class ValidationContext:
+    """Bóc tách và tra cứu có chọn lọc kết quả/issues từ validate_data.py."""
+
+    def __init__(self, issues: Optional[Any] = None) -> None:
+        self.by_sheet_row: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        self.by_sheet_company: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        self.invalid_fields: Dict[Tuple[str, str], Set[str]] = {}
+        self._load(issues)
+
+    def _load(self, issues: Optional[Any]) -> None:
+        if issues is None:
+            return
+        records: List[Dict[str, Any]] = []
+        if isinstance(issues, pd.DataFrame):
+            records = issues.to_dict(orient="records")
+        elif isinstance(issues, Iterable):
+            for it in issues:
+                if hasattr(it, "to_dict"):
+                    records.append(it.to_dict())
+                elif isinstance(it, dict):
+                    records.append(it)
+
+        for rec in records:
+            sheet = str(rec.get("sheet", "")).strip()
+            row_key = str(rec.get("row_key", "")).strip()
+            code = str(rec.get("code", "")).strip()
+            field = str(rec.get("field", "")).strip()
+            if not sheet or not row_key:
+                continue
+
+            self.by_sheet_row.setdefault((sheet, row_key), []).append(rec)
+            # Company-level issues (VD: MIXED_STATEMENT_SCOPE, MIXED_CURRENCY) có row_key = company_id
+            if "-" not in row_key:
+                self.by_sheet_company.setdefault((sheet, row_key), []).append(rec)
+
+            if code in {"INVALID_NUMERIC_INPUT", "NEGATIVE_CAPEX", "NEGATIVE_FUEL_EXPENSE", "NEGATIVE_OPS_METRIC"} and field:
+                self.invalid_fields.setdefault((sheet, row_key), set()).add(field)
+
+    def get_row_issues(self, sheet: str, row_key: str, company_id: str = "") -> List[Dict[str, Any]]:
+        out = list(self.by_sheet_row.get((sheet, row_key), []))
+        if company_id:
+            out.extend(self.by_sheet_company.get((sheet, company_id), []))
+        return out
+
+    def is_field_invalid(self, sheet: str, row_key: str, field_name: str) -> bool:
+        return field_name in self.invalid_fields.get((sheet, row_key), set())
+
+    def get_row_issue_codes(self, sheet: str, row_key: str, company_id: str = "") -> Set[str]:
+        return {str(it.get("code", "")).strip() for it in self.get_row_issues(sheet, row_key, company_id)}
+
+    def metric_warnings(self, sheet: str, row_key: str, metric: str, company_id: str = "") -> Optional[str]:
+        """Lấy các cảnh báo liên quan trực tiếp đến `metric` (không gom lỗi không liên quan)."""
+        msgs: List[str] = []
+        base_metric = metric.split("__")[0]
+        for it in self.get_row_issues(sheet, row_key, company_id):
+            aff_raw = str(it.get("affected_metrics", "") or "")
+            aff_tokens = {t.strip() for t in aff_raw.split(",") if t.strip()}
+            if metric in aff_tokens or base_metric in aff_tokens:
+                msg = str(it.get("message", "")).strip()
+                if msg:
+                    msgs.append(msg)
+        return join_warnings(*msgs)
+
+    def has_non_annual_period_issue(self, sheet: str, row_key: str, row: pd.Series) -> Optional[str]:
+        """Kiểm tra kỳ báo cáo không phải 12 tháng chuẩn từ validate_data.py."""
+        codes = self.get_row_issue_codes(sheet, row_key)
+        hit = codes.intersection(NON_ANNUAL_ISSUE_CODES)
+        if hit:
+            msgs = [
+                str(it.get("message", ""))
+                for it in self.by_sheet_row.get((sheet, row_key), [])
+                if str(it.get("code", "")) in hit
+            ]
+            return join_warnings(*msgs) or "Kỳ báo cáo không đúng chuẩn 12 tháng"
+
+        if "_period_months" in row.index and not is_blank(row.get("_period_months")):
+            pm, err = parse_numeric_strict(row.get("_period_months"))
+            if err is None and pm is not None and int(pm) != 12:
+                return f"Độ dài kỳ báo cáo là {int(pm)} tháng (không phải 12 tháng chuẩn)"
+
+        return None
+
+
+def extract_validation_inputs(
+    financials_df: Optional[pd.DataFrame],
+    transport_df: Optional[pd.DataFrame] = None,
+    validation_result: Optional[Any] = None,
+    validation_issues: Optional[Any] = None,
+) -> Tuple[pd.DataFrame, Optional[pd.DataFrame], ValidationContext]:
+    """Chuẩn hóa đầu vào từ DataFrame trực tiếp hoặc từ ValidationResult của validate_data.py."""
+    fin_df = financials_df
+    to_df = transport_df
+    issues = validation_issues
+
+    if validation_result is not None:
+        if fin_df is None and hasattr(validation_result, "sheets") and "Financials" in validation_result.sheets:
+            fin_df = validation_result.sheets["Financials"]
+        if to_df is None and hasattr(validation_result, "sheets") and "Transport_Operations" in validation_result.sheets:
+            cand = validation_result.sheets["Transport_Operations"]
+            if cand is not None and not cand.empty:
+                to_df = cand
+        if issues is None and hasattr(validation_result, "issues"):
+            issues = validation_result.issues
+
+    if fin_df is None:
+        raise ValueError("Phải truyền financials_df hoặc validation_result có sheet Financials.")
+
+    return fin_df.copy(), (to_df.copy() if to_df is not None else None), ValidationContext(issues)
+
+
+# =============================================================================
+# CHUẨN HÓA ĐƠN VỊ & ĐỌC GIÁ TRỊ AN TOÀN
+# =============================================================================
+
+def normalize_monetary_units(
+    df: pd.DataFrame,
+    monetary_columns: Sequence[str],
+    *,
+    apply_unit_multiplier: bool = False,
+) -> Tuple[pd.DataFrame, Dict[int, str]]:
+    """
+    Chuẩn hóa đơn vị tiền tệ một lần duy nhất:
+    - Tôn trọng cột `_unit_normalized == True` từ validate_data.py (không nhân lại).
+    - Không tự gán `.fillna(1.0)` khi thiếu `unit`; ghi nhận trạng thái lỗi đơn vị theo dòng.
+    """
+    out = df.copy()
+    unit_errors: Dict[int, str] = {}
+
+    if not apply_unit_multiplier:
+        return out, unit_errors
+
+    for idx, row in out.iterrows():
+        already_norm = bool(row.get("_unit_normalized", False)) if "_unit_normalized" in out.columns else False
+        if already_norm:
+            continue
+
+        raw_u = row.get("unit") if "unit" in out.columns else None
+        u_val, u_err = parse_numeric_strict(raw_u)
+        if u_err == "missing":
+            unit_errors[idx] = STATUS_MISSING
+            continue
+        if u_err == "invalid" or u_val is None or not float(u_val).is_integer() or int(u_val) not in VALID_UNITS:
+            unit_errors[idx] = STATUS_INVALID_INPUT
+            continue
+
+        mult = float(int(u_val))
+        if mult != 1.0:
+            for col in monetary_columns:
+                if col in out.columns:
+                    v, err = parse_numeric_strict(row.get(col))
+                    if err is None and v is not None:
+                        out.at[idx, col] = v * mult
+        out.at[idx, "_original_unit"] = int(u_val)
+        out.at[idx, "unit"] = 1
+        out.at[idx, "_unit_normalized"] = True
+
+    return out, unit_errors
+
+
+def read_field(
+    row: pd.Series,
+    field_name: str,
+    vctx: ValidationContext,
+    sheet: str,
+    row_key: str,
+) -> Tuple[Optional[float], Optional[str]]:
+    """
+    Đọc 1 trường số từ dòng dữ liệu, có kiểm tra cờ `INVALID_NUMERIC_INPUT` từ validate_data.py.
+    Trả về (val, err_status) với err_status thuộc {None, STATUS_MISSING, STATUS_INVALID_INPUT}.
+    """
+    if vctx.is_field_invalid(sheet, row_key, field_name):
+        return None, STATUS_INVALID_INPUT
+    if field_name not in row.index:
+        return None, STATUS_MISSING
+    val, err = parse_numeric_strict(row.get(field_name))
+    if err == "invalid":
+        return None, STATUS_INVALID_INPUT
+    if err == "missing":
+        return None, STATUS_MISSING
+    return val, None
+
+
+def get_row_money_scale_to_vnd(row: pd.Series, money_unit_to_vnd: float) -> Tuple[Optional[float], Optional[str]]:
+    """
+    Xác định hệ số quy đổi các cột tiền tệ trên dòng về VND:
+    - Nếu `_unit_normalized == True` (đã quy về đơn vị gốc bởi validate_data.py) -> hệ số là 1.0 (chống nhân đôi).
+    - Nếu chưa chuẩn hóa:
+      * Nếu `money_unit_to_vnd != 1.0`: dùng `money_unit_to_vnd` (cho bộ dữ liệu truyền trực tiếp tỷ VND).
+      * Nếu `unit` hợp lệ: dùng `float(unit)`.
+      * Nếu `unit` thiếu/lỗi -> không tự suy diễn 1.0.
+    """
+    already_norm = bool(row.get("_unit_normalized", False)) if "_unit_normalized" in row.index else False
+    if already_norm:
+        return 1.0, None
+
+    if money_unit_to_vnd is not None and money_unit_to_vnd != 1.0:
+        if not math.isfinite(money_unit_to_vnd) or money_unit_to_vnd <= 0:
+            return None, STATUS_INVALID_INPUT
+        return float(money_unit_to_vnd), None
+
+    if "unit" in row.index:
+        u_val, u_err = parse_numeric_strict(row.get("unit"))
+        if u_err == "missing":
+            return None, STATUS_MISSING
+        if u_err == "invalid" or u_val is None or not float(u_val).is_integer() or int(u_val) not in VALID_UNITS:
+            return None, STATUS_INVALID_INPUT
+        return float(int(u_val)), None
+
+    return None, STATUS_MISSING
 
 
 def derive_intermediate_fields(
-    row: pd.Series | dict[str, Any],
-    *,
-    money_unit_to_vnd: float = 1.0,
-) -> dict[str, Any]:
-    """Tính các biến trung gian theo Mục A.1 financial_formulas.md."""
-    d: dict[str, Any] = {}
-    notes: dict[str, Optional[str]] = {}
-
-    d["avg_assets"] = compute_average(get_num(row, "assets_begin"), get_num(row, "assets_end"))
-    d["avg_equity"] = compute_average(get_num(row, "equity_begin"), get_num(row, "equity_end"))
-    d["avg_equity_parent"] = compute_average(
-        get_num(row, "equity_parent_begin"), get_num(row, "equity_parent_end")
-    )
-    d["avg_inventory"] = compute_average(get_num(row, "inventory_begin"), get_num(row, "inventory_end"))
-    d["avg_receivables"] = compute_average(get_num(row, "receivables_begin"), get_num(row, "receivables_end"))
-    d["avg_payables"] = compute_average(get_num(row, "payables_begin"), get_num(row, "payables_end"))
-    d["avg_net_ppe"] = compute_average(get_num(row, "net_ppe_begin"), get_num(row, "net_ppe_end"))
-
-    # gross_profit
-    rev, cogs, gp = get_num(row, "revenue"), get_num(row, "cogs"), get_num(row, "gross_profit")
-    if gp is not None:
-        d["gross_profit"] = gp
-        if rev is not None and cogs is not None:
-            gp_calc = rev - cogs
-            if not math.isclose(gp, gp_calc, rel_tol=RECON_REL_TOL, abs_tol=RECON_ABS_TOL):
-                notes["gross_profit"] = f"gross_profit công bố ({gp}) lệch revenue - cogs ({gp_calc})"
-    elif rev is not None and cogs is not None:
-        d["gross_profit"] = rev - cogs
-        notes["gross_profit"] = "gross_profit dẫn xuất từ revenue - cogs"
-    else:
-        d["gross_profit"] = None
-
-    # ebit
-    ebit_rep = get_num(row, "ebit")
-    pbt, interest = get_num(row, "profit_before_tax"), get_num(row, "interest_expense")
-    if ebit_rep is not None:
-        d["ebit"] = ebit_rep
-    elif pbt is not None and interest is not None:
-        d["ebit"] = pbt + interest
-        notes["ebit"] = "EBIT dẫn xuất từ profit_before_tax + interest_expense"
-    else:
-        d["ebit"] = None
-
-    # ebitda
-    ebitda_rep, da = get_num(row, "ebitda"), get_num(row, "depreciation_amortization")
-    if ebitda_rep is not None:
-        d["ebitda"] = ebitda_rep
-    elif d["ebit"] is not None and da is not None:
-        d["ebitda"] = d["ebit"] + da
-        notes["ebitda"] = join_warnings(notes.get("ebit"), "EBITDA dẫn xuất từ ebit + depreciation_amortization")
-    else:
-        d["ebitda"] = None
-
-    # total_debt
-    td_rep = get_num(row, "total_debt")
-    st_debt, lt_debt = get_num(row, "short_term_debt"), get_num(row, "long_term_debt")
-    if td_rep is not None:
-        d["total_debt"] = td_rep
-    elif st_debt is not None and lt_debt is not None:
-        d["total_debt"] = st_debt + lt_debt
-        notes["total_debt"] = "total_debt dẫn xuất từ short_term_debt + long_term_debt (cần xác minh không trùng nợ thuê)"
-    else:
-        d["total_debt"] = None
-
-    # bv_equity quy về VND (khớp market_cap)
-    scope = get_scope_key(row)
-    eq_p_end, eq_end = get_num(row, "equity_parent_end"), get_num(row, "equity_end")
-    if scope == "separate":
-        if eq_p_end is not None:
-            d["bv_equity"] = eq_p_end * money_unit_to_vnd
-        elif eq_end is not None:
-            d["bv_equity"] = eq_end * money_unit_to_vnd
-            notes["bv_equity"] = "BCTC riêng lẻ: dùng equity_end cho bv_equity"
-        else:
-            d["bv_equity"] = None
-    else:
-        d["bv_equity"] = eq_p_end * money_unit_to_vnd if eq_p_end is not None else None
-
-    d["_notes"] = notes
-    return d
-
-
-def _is_inventory_not_applicable(row: pd.Series | dict[str, Any]) -> bool:
-    for col in ("inventory_applicable", "has_inventory"):
-        val = row[col] if (isinstance(row, pd.Series) and col in row.index) else (
-            row.get(col) if isinstance(row, dict) else None
-        )
-        if isinstance(val, bool) and val is False:
-            return True
-        if isinstance(val, str) and val.strip().lower() in ("false", "0", "no", "n", "not_applicable"):
-            return True
-    return False
-
-
-# =============================================================================
-# TÍNH CHỈ TIÊU TRÊN BẢNG FINANCIALS (NHÓM 1, 2, 3, 4, 7, 9, 11-PPE)
-# =============================================================================
-
-def _compute_single_row_ratios(
     row: pd.Series,
-    *,
-    money_unit_to_vnd: float = 1.0,
-) -> list[dict[str, Any]]:
-    cid = get_str(row, "company_id")
-    year = row["year"]
-    icb = get_str(row, "industry_icb_l3")
-    src = get_str(row, "source")
-    money_u = get_money_unit_label(row)
+    vctx: ValidationContext,
+    row_key: str,
+) -> Tuple[Dict[str, Optional[float]], Dict[str, str], Dict[str, Optional[str]]]:
+    """
+    Đọc toàn bộ biến thô + suy dẫn các biến trung gian theo Mục A.1 financial_formulas.md:
+      - gross_profit = revenue - cogs (nếu thiếu gross_profit)
+      - ebit = profit_before_tax + interest_expense (nếu thiếu ebit)
+      - ebitda = ebit + depreciation_amortization (nếu thiếu ebitda)
+      - total_debt = short_term_debt + long_term_debt (nếu thiếu total_debt)
+    Trả về (values, errors, notes).
+    """
+    fields_to_read = [
+        "revenue", "credit_sales", "purchases", "cogs", "gross_profit",
+        "ebit", "ebitda", "depreciation_amortization", "profit_before_tax",
+        "interest_expense", "net_income", "net_income_parent",
+        "assets_begin", "assets_end", "current_assets", "cash",
+        "inventory_begin", "inventory_end", "receivables_begin", "receivables_end",
+        "payables_begin", "payables_end", "net_ppe_begin", "net_ppe_end",
+        "current_liabilities", "total_liabilities", "short_term_debt",
+        "long_term_debt", "total_debt", "equity_begin", "equity_end",
+        "equity_parent_begin", "equity_parent_end", "operating_cash_flow",
+        "stock_price", "shares_outstanding", "eps", "market_cap",
+    ]
+    vals: Dict[str, Optional[float]] = {}
+    errs: Dict[str, str] = {}
+    notes: Dict[str, Optional[str]] = {}
 
-    derived = derive_intermediate_fields(row, money_unit_to_vnd=money_unit_to_vnd)
-    notes: dict[str, Optional[str]] = derived["_notes"]
-    out: list[dict[str, Any]] = []
+    for f in fields_to_read:
+        v, e = read_field(row, f, vctx, "Financials", row_key)
+        vals[f] = v
+        if e is not None:
+            errs[f] = e
 
-    def add(metric: str, val: Optional[float], unit: str, status: str, warn: Optional[str] = None) -> None:
-        out.append(make_result_row(cid, year, metric, val, unit, status, industry_icb_l3=icb, source=src, warning=warn))
-
-    # Biến gốc
-    rev = get_num(row, "revenue")
-    cogs = get_num(row, "cogs")
-    credit_sales = get_num(row, "credit_sales")
-    purchases = get_num(row, "purchases")
-    ni = get_num(row, "net_income")
-    ni_p = get_num(row, "net_income_parent")
-    interest = get_num(row, "interest_expense")
-
-    assets_end = get_num(row, "assets_end")
-    curr_a = get_num(row, "current_assets")
-    curr_l = get_num(row, "current_liabilities")
-    cash = get_num(row, "cash")
-    inv_end = get_num(row, "inventory_end")
-    tot_liab = get_num(row, "total_liabilities")
-    eq_b, eq_e = get_num(row, "equity_begin"), get_num(row, "equity_end")
-    eq_pb, eq_pe = get_num(row, "equity_parent_begin"), get_num(row, "equity_parent_end")
-    ppe_end = get_num(row, "net_ppe_end")
-
-    # Biến dẫn xuất
-    gp = derived["gross_profit"]
-    ebit = derived["ebit"]
-    ebitda = derived["ebitda"]
-    total_debt = derived["total_debt"]
-    bv_equity = derived["bv_equity"]
-    avg_a = derived["avg_assets"]
-    avg_eq = derived["avg_equity"]
-    avg_eq_p = derived["avg_equity_parent"]
-    avg_inv = derived["avg_inventory"]
-    avg_rec = derived["avg_receivables"]
-    avg_pay = derived["avg_payables"]
-    avg_ppe = derived["avg_net_ppe"]
-
-    # --- NHÓM 1: KHẢ NĂNG SINH LỜI (7 mã) ---
-    v, s, w = safe_divide(gp, rev, denom_label="revenue", num_label="gross_profit")
-    add("gross_margin", v, "ratio", s, join_warnings(notes.get("gross_profit"), w))
-
-    v, s, w = safe_divide(ebit, rev, denom_label="revenue", num_label="ebit")
-    add("ebit_margin", v, "ratio", s, join_warnings(notes.get("ebit"), w))
-
-    v, s, w = safe_divide(ebitda, rev, denom_label="revenue", num_label="ebitda")
-    add("ebitda_margin", v, "ratio", s, join_warnings(notes.get("ebitda"), w))
-
-    v, s, w = safe_divide(ni, rev, denom_label="revenue", num_label="net_income")
-    add("ROS", v, "ratio", s, w)
-
-    v, s, w = safe_divide(ni, avg_a, denom_label="avg_assets", num_label="net_income")
-    add("ROA", v, "ratio", s, w)
-
-    v, s, w = safe_divide(ni, avg_eq, denom_label="avg_equity", num_label="net_income")
-    if s == STATUS_OK and eq_b is not None and eq_e is not None and (eq_b <= 0 or eq_e <= 0):
-        w = join_warnings(
-            w,
-            f"VCSH đầu/cuối kỳ âm hoặc đổi dấu (begin={eq_b}, end={eq_e}) dù avg_equity > 0 "
-            f"(giá trị số học={v:.6f}); đánh dấu not_comparable",
-        )
-        v, s = None, STATUS_NOT_COMPARABLE
-    add("ROE", v, "ratio", s, w)
-
-    v, s, w = safe_divide(ni_p, avg_eq_p, denom_label="avg_equity_parent", num_label="net_income_parent")
-    if s == STATUS_OK and eq_pb is not None and eq_pe is not None and (eq_pb <= 0 or eq_pe <= 0):
-        w = join_warnings(
-            w,
-            f"VCSH công ty mẹ đầu/cuối kỳ âm hoặc đổi dấu (begin={eq_pb}, end={eq_pe}) "
-            f"(giá trị số học={v:.6f}); đánh dấu not_comparable",
-        )
-        v, s = None, STATUS_NOT_COMPARABLE
-    add("ROE_PARENT", v, "ratio", s, w)
-
-    # --- NHÓM 2: KHẢ NĂNG THANH TOÁN (4 mã) ---
-    liq_w = join_warnings(
-        "current_assets âm bất thường" if (curr_a is not None and curr_a < 0) else None,
-        "inventory_end âm bất thường" if (inv_end is not None and inv_end < 0) else None,
-        "cash âm bất thường" if (cash is not None and cash < 0) else None,
-    )
-    v, s, w = safe_divide(curr_a, curr_l, denom_label="current_liabilities", num_label="current_assets")
-    add("current_ratio", v, "times", s, join_warnings(liq_w, w))
-
-    q_num = (curr_a - inv_end) if (curr_a is not None and inv_end is not None) else None
-    q_extra = "inventory_end > current_assets; cần xác minh" if (curr_a is not None and inv_end is not None and inv_end > curr_a) else None
-    v, s, w = safe_divide(q_num, curr_l, denom_label="current_liabilities", num_label="current_assets - inventory_end")
-    add("quick_ratio", v, "times", s, join_warnings(liq_w, q_extra, w))
-
-    v, s, w = safe_divide(cash, curr_l, denom_label="current_liabilities", num_label="cash")
-    add("cash_ratio", v, "times", s, join_warnings(liq_w, w))
-
-    if curr_a is None or curr_l is None:
-        add("working_capital", None, money_u, STATUS_MISSING, "Thiếu current_assets hoặc current_liabilities")
-    else:
-        add("working_capital", curr_a - curr_l, money_u, STATUS_OK, liq_w)
-
-    # --- NHÓM 3: HIỆU QUẢ HOẠT ĐỘNG (5 mã) ---
-    rev_neg_w = "revenue âm bất thường, cần xác minh" if (rev is not None and rev < 0) else None
-    v, s, w = safe_divide(rev, avg_a, denom_label="avg_assets", num_label="revenue")
-    add("ATO", v, "times", s, join_warnings(rev_neg_w, w))
-
-    v, s, w = safe_divide(rev, avg_ppe, denom_label="avg_net_ppe", num_label="revenue")
-    add("fixed_asset_turnover", v, "times", s, join_warnings(rev_neg_w, w))
-
-    inv_na = _is_inventory_not_applicable(row)
-    if inv_na:
-        add("inventory_turnover", None, "times", STATUS_NOT_APPLICABLE, "Doanh nghiệp không có hàng tồn kho")
-    else:
-        v, s, w = safe_divide(cogs, avg_inv, require_positive_num=True, denom_label="avg_inventory", num_label="cogs")
-        add("inventory_turnover", v, "times", s, w)
-
-    v, s, w = safe_divide(rev, avg_rec, require_positive_num=True, denom_label="avg_receivables", num_label="revenue")
-    add("receivables_turnover", v, "times", s, join_warnings("Proxy: revenue", w) if s == STATUS_OK else w)
-
-    v, s, w = safe_divide(cogs, avg_pay, require_positive_num=True, denom_label="avg_payables", num_label="cogs")
-    add("payables_turnover", v, "times", s, join_warnings("Proxy: cogs", w) if s == STATUS_OK else w)
-
-    # --- NHÓM 4: CƠ CẤU VỐN & KHẢ NĂNG TRẢ NỢ (7 mã) ---
-    debt_w = join_warnings(
-        "total_debt > total_liabilities; cần xác minh nguồn" if (total_debt is not None and tot_liab is not None and total_debt > tot_liab) else None,
-        "total_debt âm bất thường" if (total_debt is not None and total_debt < 0) else None,
-    )
-    v, s, w = safe_divide(tot_liab, assets_end, denom_label="assets_end", num_label="total_liabilities")
-    add("liabilities_to_assets", v, "ratio", s, w)
-
-    v, s, w = safe_divide(tot_liab, eq_e, denom_label="equity_end", num_label="total_liabilities")
-    add("liabilities_to_equity", v, "times", s, w)
-
-    v, s, w = safe_divide(total_debt, assets_end, denom_label="assets_end", num_label="total_debt")
-    add("debt_to_assets", v, "ratio", s, join_warnings(notes.get("total_debt"), debt_w, w))
-
-    v, s, w = safe_divide(total_debt, eq_e, denom_label="equity_end", num_label="total_debt")
-    add("debt_to_equity", v, "times", s, join_warnings(notes.get("total_debt"), debt_w, w))
-
-    v, s, w = safe_divide(ebit, interest, denom_label="interest_expense", num_label="ebit")
-    if s == STATUS_ZERO_DENOM:
-        w = "Không phát sinh chi phí lãi vay (interest_expense = 0)"
-    add("interest_coverage", v, "times", s, join_warnings(notes.get("ebit"), w))
-
-    if total_debt is None or cash is None:
-        nd_val: Optional[float] = None
-        add("net_debt", None, money_u, STATUS_MISSING, "Thiếu total_debt hoặc cash")
-    else:
-        nd_val = total_debt - cash
-        add(
-            "net_debt", nd_val, money_u, STATUS_OK,
-            join_warnings(notes.get("total_debt"), debt_w, "Vị thế tiền ròng (net_debt < 0)" if nd_val < 0 else None),
-        )
-
-    v, s, w = safe_divide(nd_val, ebitda, denom_label="ebitda", num_label="net_debt")
-    add(
-        "net_debt_to_ebitda", v, "times", s,
-        join_warnings(
-            notes.get("total_debt"), notes.get("ebitda"), debt_w,
-            "Vị thế tiền ròng (net_debt < 0)" if (s == STATUS_OK and nd_val is not None and nd_val < 0) else None,
-            w,
-        ),
-    )
-
-    # --- NHÓM 7: VỐN LƯU ĐỘNG & CHU KỲ TIỀN MẶT (9 mã) ---
-    dso_v, dso_s, dso_w = safe_divide(avg_rec, rev, require_non_negative_num=True, denom_label="revenue", num_label="avg_receivables")
-    if dso_s == STATUS_OK and dso_v is not None:
-        dso_v *= DAYS_PER_YEAR
-    add("DSO", dso_v, "days", dso_s, join_warnings("Proxy: revenue", dso_w) if dso_s == STATUS_OK else dso_w)
-
-    if inv_na:
-        dio_v, dio_s, dio_w = None, STATUS_NOT_APPLICABLE, "Doanh nghiệp không có hàng tồn kho"
-    else:
-        dio_v, dio_s, dio_w = safe_divide(avg_inv, cogs, require_non_negative_num=True, denom_label="cogs", num_label="avg_inventory")
-        if dio_s == STATUS_OK and dio_v is not None:
-            dio_v *= DAYS_PER_YEAR
-    add("DIO", dio_v, "days", dio_s, dio_w)
-
-    dpo_v, dpo_s, dpo_w = safe_divide(avg_pay, cogs, require_non_negative_num=True, denom_label="cogs", num_label="avg_payables")
-    if dpo_s == STATUS_OK and dpo_v is not None:
-        dpo_v *= DAYS_PER_YEAR
-    add("DPO", dpo_v, "days", dpo_s, join_warnings("Proxy: cogs", dpo_w) if dpo_s == STATUS_OK else dpo_w)
-
-    if dso_s == STATUS_OK and dio_s == STATUS_OK and dpo_s == STATUS_OK:
-        add("CCC", dso_v + dio_v - dpo_v, "days", STATUS_OK, "Proxy: revenue/cogs")  # type: ignore[operator]
-    else:
-        ccc_s = STATUS_NOT_APPLICABLE if inv_na else STATUS_MISSING
-        add("CCC", None, "days", ccc_s, f"Không đủ 3 thành phần proxy hợp lệ (DSO={dso_s}, DIO={dio_s}, DPO={dpo_s})")
-
-    # Biến thể bán chịu / mua chịu (tách riêng, không trộn proxy)
-    dsoc_v, dsoc_s, dsoc_w = safe_divide(avg_rec, credit_sales, require_non_negative_num=True, denom_label="credit_sales", num_label="avg_receivables")
-    if dsoc_s == STATUS_OK and dsoc_v is not None:
-        dsoc_v *= DAYS_PER_YEAR
-    add("DSO_CREDIT", dsoc_v, "days", dsoc_s, dsoc_w)
-
-    dpoc_v, dpoc_s, dpoc_w = safe_divide(avg_pay, purchases, require_non_negative_num=True, denom_label="purchases", num_label="avg_payables")
-    if dpoc_s == STATUS_OK and dpoc_v is not None:
-        dpoc_v *= DAYS_PER_YEAR
-    add("DPO_CREDIT", dpoc_v, "days", dpoc_s, dpoc_w)
-
-    if dsoc_s == STATUS_OK and dio_s == STATUS_OK and dpoc_s == STATUS_OK:
-        add("CCC_CREDIT", dsoc_v + dio_v - dpoc_v, "days", STATUS_OK, "Phương pháp credit_sales/purchases")  # type: ignore[operator]
-    else:
-        cccc_s = STATUS_NOT_APPLICABLE if inv_na else STATUS_MISSING
-        add("CCC_CREDIT", None, "days", cccc_s, f"Không đủ 3 thành phần credit hợp lệ (DSO_CREDIT={dsoc_s}, DIO={dio_s}, DPO_CREDIT={dpoc_s})")
-
-    v, s, w = safe_divide(credit_sales, avg_rec, require_positive_num=True, denom_label="avg_receivables", num_label="credit_sales")
-    add("receivables_turnover_credit", v, "times", s, w)
-
-    v, s, w = safe_divide(purchases, avg_pay, require_positive_num=True, denom_label="avg_payables", num_label="purchases")
-    add("payables_turnover_credit", v, "times", s, w)
-
-    # --- NHÓM 9: CHỈ TIÊU THỊ TRƯỜNG (4 mã) ---
-    eps = get_num(row, "eps")
-    stock_price = get_num(row, "stock_price")
-    shares = get_num(row, "shares_outstanding")
-    mcap_rep = get_num(row, "market_cap")
-    p_date = get_str(row, "price_date")
-    p_note = f"price_date={p_date}" if p_date else None
-
-    add("EPS", eps, "VND/share", STATUS_OK if eps is not None else STATUS_MISSING, None if eps is not None else "Thiếu EPS cơ bản công bố")
-
-    if stock_price is not None and shares is not None:
-        if stock_price <= 0 or shares <= 0:
-            mcap_v, mcap_s, mcap_w = None, STATUS_NOT_COMPARABLE, "stock_price và shares_outstanding phải > 0"
-        else:
-            mcap_v, mcap_s, mcap_w = stock_price * shares, STATUS_OK, p_note
-    elif mcap_rep is not None and mcap_rep > 0:
-        mcap_v, mcap_s, mcap_w = mcap_rep * money_unit_to_vnd, STATUS_OK, join_warnings(p_note, "Dùng market_cap công bố sẵn")
-    else:
-        mcap_v, mcap_s, mcap_w = None, STATUS_MISSING, "Thiếu stock_price hoặc shares_outstanding"
-    add("market_cap", mcap_v, "VND", mcap_s, mcap_w)
-
-    if stock_price is None or eps is None:
-        add("PE", None, "times", STATUS_MISSING, "Thiếu stock_price hoặc eps")
-    elif stock_price <= 0:
-        add("PE", None, "times", STATUS_NOT_COMPARABLE, "stock_price phải > 0")
-    elif eps == 0:
-        add("PE", None, "times", STATUS_ZERO_DENOM, "EPS = 0, P/E không xác định")
-    elif eps < 0:
-        add("PE", None, "times", STATUS_INVALID_DENOM, "EPS âm, P/E không có ý nghĩa định giá thông thường")
-    else:
-        add("PE", stock_price / eps, "times", STATUS_OK, p_note)
-
-    v, s, w = safe_divide(mcap_v, bv_equity, denom_label="bv_equity", num_label="market_cap")
-    add("PB", v, "times", s, join_warnings(notes.get("bv_equity"), p_note, w))
-
-    # --- NHÓM 11 (từ Financials): fixed_asset_intensity (1 mã) ---
-    v, s, w = safe_divide(ppe_end, assets_end, denom_label="assets_end", num_label="net_ppe_end")
-    add("fixed_asset_intensity", v, "ratio", s, w)
-
-    return out
-
-
-# =============================================================================
-# NHÓM 5: TĂNG TRƯỞNG (6 mã)
-# =============================================================================
-
-def calculate_growth_ratios(
-    financials_df: pd.DataFrame,
-    *,
-    target_years: Optional[Iterable[int]] = None,
-    cagr_base_year: Optional[int] = None,
-    cagr_end_year: Optional[int] = None,
-) -> pd.DataFrame:
-    """Tính 5 mã tăng trưởng YoY theo năm liền kề (t, t-1) và 1 mã revenue_cagr."""
-    if financials_df.empty:
-        return pd.DataFrame(columns=RATIO_RESULTS_COLUMNS)
-
-    df = financials_df.copy()
-    df["year"] = pd.to_numeric(df["year"], errors="coerce")
-    df = df.dropna(subset=["company_id", "year"]).copy()
-    df["year"] = df["year"].astype(int)
-
-    target_set = {int(y) for y in target_years} if target_years is not None else None
-    rows: list[dict[str, Any]] = []
-
-    for cid, grp in df.groupby("company_id", sort=False):
-        by_year: dict[int, pd.Series] = {int(r["year"]): r for _, r in grp.sort_values("year").iterrows()}
-
-        for yr, curr in by_year.items():
-            if target_set is not None and yr not in target_set:
-                continue
-            icb, src = get_str(curr, "industry_icb_l3"), get_str(curr, "source")
-            prev = by_year.get(yr - 1)
-
-            for metric, col in YOY_METRICS:
-                curr_v = get_num(curr, col)
-                if prev is None:
-                    rows.append(make_result_row(
-                        cid, yr, metric, None, "ratio", STATUS_MISSING,
-                        industry_icb_l3=icb, source=src, warning=f"Thiếu dữ liệu năm liền trước ({yr - 1})",
-                    ))
-                    continue
-
-                c_scope, p_scope = get_scope_key(curr), get_scope_key(prev)
-                c_ccy, p_ccy = get_str(curr, "currency"), get_str(prev, "currency")
-                if (c_scope != "unspecified" and p_scope != "unspecified" and c_scope != p_scope) or (
-                    c_ccy and p_ccy and c_ccy != p_ccy
-                ):
-                    rows.append(make_result_row(
-                        cid, yr, metric, None, "ratio", STATUS_NOT_COMPARABLE,
-                        industry_icb_l3=icb, source=src,
-                        warning=f"Khác phạm vi/tiền tệ giữa {yr - 1} ({p_scope}/{p_ccy}) và {yr} ({c_scope}/{c_ccy})",
-                    ))
-                    continue
-
-                prev_v = get_num(prev, col)
-                if curr_v is None or prev_v is None:
-                    rows.append(make_result_row(
-                        cid, yr, metric, None, "ratio", STATUS_MISSING,
-                        industry_icb_l3=icb, source=src, warning=f"Thiếu {col} tại năm {yr} hoặc {yr - 1}",
-                    ))
-                    continue
-
-                diff = curr_v - prev_v
-                if prev_v == 0:
-                    rows.append(make_result_row(
-                        cid, yr, metric, None, "ratio", STATUS_ZERO_DENOM,
-                        industry_icb_l3=icb, source=src, warning=f"{col} năm {yr - 1} = 0; chênh lệch tuyệt đối = {diff:+.6g}",
-                    ))
-                elif prev_v < 0:
-                    rows.append(make_result_row(
-                        cid, yr, metric, None, "ratio", STATUS_INVALID_DENOM,
-                        industry_icb_l3=icb, source=src, warning=f"{col} năm {yr - 1} âm ({prev_v}); chênh lệch tuyệt đối = {diff:+.6g}",
-                    ))
-                else:
-                    rows.append(make_result_row(
-                        cid, yr, metric, diff / prev_v, "ratio", STATUS_OK,
-                        industry_icb_l3=icb, source=src,
-                    ))
-
-        # revenue_cagr
-        avail = sorted(y for y in by_year if (target_set is None or y in target_set))
-        base_yr = cagr_base_year if cagr_base_year is not None else (avail[0] if len(avail) >= 2 else None)
-        end_yr = cagr_end_year if cagr_end_year is not None else (avail[-1] if len(avail) >= 2 else None)
-
-        if base_yr is not None and end_yr is not None and end_yr > base_yr:
-            b_row, e_row = by_year.get(base_yr), by_year.get(end_yr)
-            icb = get_str(e_row, "industry_icb_l3") if e_row is not None else None
-            src = get_str(e_row, "source") if e_row is not None else None
-            n_years = end_yr - base_yr
-
-            if b_row is None or e_row is None:
-                rows.append(make_result_row(
-                    cid, end_yr, "revenue_cagr", None, "ratio", STATUS_MISSING,
-                    industry_icb_l3=icb, source=src, warning=f"Thiếu năm gốc ({base_yr}) hoặc năm cuối ({end_yr})",
-                ))
+    # Suy dẫn gross_profit
+    if vals["gross_profit"] is None and errs.get("gross_profit") != STATUS_INVALID_INPUT:
+        if errs.get("revenue") == STATUS_INVALID_INPUT or errs.get("cogs") == STATUS_INVALID_INPUT:
+            errs["gross_profit"] = STATUS_INVALID_INPUT
+        elif vals["revenue"] is not None and vals["cogs"] is not None:
+            if vals["revenue"] < 0 or vals["cogs"] < 0:
+                errs["gross_profit"] = STATUS_INVALID_INPUT
             else:
-                b_sc, e_sc = get_scope_key(b_row), get_scope_key(e_row)
-                b_ccy, e_ccy = get_str(b_row, "currency"), get_str(e_row, "currency")
-                rb, re = get_num(b_row, "revenue"), get_num(e_row, "revenue")
-                if (b_sc != "unspecified" and e_sc != "unspecified" and b_sc != e_sc) or (b_ccy and e_ccy and b_ccy != e_ccy):
-                    rows.append(make_result_row(
-                        cid, end_yr, "revenue_cagr", None, "ratio", STATUS_NOT_COMPARABLE,
-                        industry_icb_l3=icb, source=src, warning=f"Khác phạm vi/tiền tệ giữa {base_yr} và {end_yr}",
-                    ))
-                elif rb is None or re is None:
-                    rows.append(make_result_row(
-                        cid, end_yr, "revenue_cagr", None, "ratio", STATUS_MISSING,
-                        industry_icb_l3=icb, source=src, warning=f"Thiếu revenue năm {base_yr} hoặc {end_yr}",
-                    ))
-                elif rb == 0:
-                    rows.append(make_result_row(
-                        cid, end_yr, "revenue_cagr", None, "ratio", STATUS_ZERO_DENOM,
-                        industry_icb_l3=icb, source=src, warning=f"revenue năm gốc ({base_yr}) = 0",
-                    ))
-                elif rb < 0 or re <= 0:
-                    rows.append(make_result_row(
-                        cid, end_yr, "revenue_cagr", None, "ratio", STATUS_INVALID_DENOM,
-                        industry_icb_l3=icb, source=src, warning=f"CAGR yêu cầu revenue gốc ({rb}) và cuối ({re}) đều > 0",
-                    ))
-                else:
-                    cagr = (re / rb) ** (1.0 / n_years) - 1.0
-                    rows.append(make_result_row(
-                        cid, end_yr, "revenue_cagr", cagr, "ratio", STATUS_OK,
-                        industry_icb_l3=icb, source=src, warning=f"Giai đoạn {base_yr}-{end_yr} (n_years={n_years})",
-                    ))
+                vals["gross_profit"] = vals["revenue"] - vals["cogs"]
+                errs.pop("gross_profit", None)
+                notes["gross_profit"] = "Suy dẫn gross_profit = revenue - cogs"
 
-    return pd.DataFrame(rows, columns=RATIO_RESULTS_COLUMNS)
+    # Suy dẫn ebit
+    if vals["ebit"] is None and errs.get("ebit") != STATUS_INVALID_INPUT:
+        if errs.get("profit_before_tax") == STATUS_INVALID_INPUT or errs.get("interest_expense") == STATUS_INVALID_INPUT:
+            errs["ebit"] = STATUS_INVALID_INPUT
+        elif vals["profit_before_tax"] is not None and vals["interest_expense"] is not None:
+            if vals["interest_expense"] < 0:
+                errs["ebit"] = STATUS_INVALID_INPUT
+            else:
+                vals["ebit"] = vals["profit_before_tax"] + vals["interest_expense"]
+                errs.pop("ebit", None)
+                notes["ebit"] = "Suy dẫn ebit = profit_before_tax + interest_expense"
+
+    # Suy dẫn ebitda
+    if vals["ebitda"] is None and errs.get("ebitda") != STATUS_INVALID_INPUT:
+        if errs.get("ebit") == STATUS_INVALID_INPUT or errs.get("depreciation_amortization") == STATUS_INVALID_INPUT:
+            errs["ebitda"] = STATUS_INVALID_INPUT
+        elif vals["ebit"] is not None and vals["depreciation_amortization"] is not None:
+            if vals["depreciation_amortization"] < 0:
+                errs["ebitda"] = STATUS_INVALID_INPUT
+            else:
+                vals["ebitda"] = vals["ebit"] + vals["depreciation_amortization"]
+                errs.pop("ebitda", None)
+                notes["ebitda"] = "Suy dẫn ebitda = ebit + depreciation_amortization"
+
+    # Suy dẫn total_debt
+    if vals["total_debt"] is None and errs.get("total_debt") != STATUS_INVALID_INPUT:
+        if errs.get("short_term_debt") == STATUS_INVALID_INPUT or errs.get("long_term_debt") == STATUS_INVALID_INPUT:
+            errs["total_debt"] = STATUS_INVALID_INPUT
+        elif vals["short_term_debt"] is not None and vals["long_term_debt"] is not None:
+            if vals["short_term_debt"] < 0 or vals["long_term_debt"] < 0:
+                errs["total_debt"] = STATUS_INVALID_INPUT
+            else:
+                vals["total_debt"] = vals["short_term_debt"] + vals["long_term_debt"]
+                errs.pop("total_debt", None)
+                notes["total_debt"] = "Suy dẫn total_debt = short_term_debt + long_term_debt"
+
+    return vals, errs, notes
+
+
+def _check_non_negative_inputs(
+    vals: Dict[str, Optional[float]],
+    errs: Dict[str, str],
+    fields: Sequence[str],
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Kiểm tra các trường đầu vào phải không âm và hợp lệ.
+    Trả về (error_status, warning_msg) nếu có lỗi; (None, None) nếu sạch.
+    """
+    for f in fields:
+        if errs.get(f) == STATUS_INVALID_INPUT:
+            return STATUS_INVALID_INPUT, f"Dữ liệu đầu vào không hợp lệ ở {f}"
+        v = vals.get(f)
+        if v is not None and v < 0:
+            return STATUS_INVALID_INPUT, f"Giá trị âm bất thường ở {f} ({v:g})"
+    for f in fields:
+        if vals.get(f) is None:
+            return STATUS_MISSING, f"Thiếu dữ liệu đầu vào: {f}"
+    return None, None
+
+
+def _check_any_invalid_input(errs: Dict[str, str], fields: Sequence[str]) -> Optional[str]:
+    bad = [f for f in fields if errs.get(f) == STATUS_INVALID_INPUT]
+    if bad:
+        return f"Dữ liệu đầu vào không hợp lệ ở: {', '.join(bad)}"
+    return None
+
+
+def _check_market_price_date(
+    row: pd.Series,
+    year: int,
+    *,
+    require_price_date: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Kiểm tra ngày tham chiếu giá cổ phiếu (`price_date`) và đối chiếu với
+    `period_end` / `year` / `shares_date` (nếu có).
+    Trả về (blocking_status_or_None, warning_or_None).
+    """
+    p_ts, p_err = parse_date_strict(row.get("price_date") if "price_date" in row.index else None)
+    if p_err == "invalid":
+        return STATUS_INVALID_INPUT, f"price_date không hợp lệ: {row.get('price_date')!r}"
+    if p_err == "missing":
+        msg = "Thiếu price_date để xác minh ngày tham chiếu giá cổ phiếu và sự khớp ngày với shares_outstanding"
+        return (STATUS_NOT_COMPARABLE, msg) if require_price_date else (None, msg)
+
+    warnings: List[str] = []
+    # Đối chiếu với period_end nếu có, ngược lại đối chiếu với year
+    pe_ts, pe_err = parse_date_strict(row.get("period_end") if "period_end" in row.index else None)
+    if pe_err is None and pe_ts is not None and p_ts is not None:
+        gap_days = abs((p_ts - pe_ts).days)
+        if gap_days > 365:
+            return (
+                STATUS_NOT_COMPARABLE,
+                f"price_date ({p_ts.strftime('%Y-%m-%d')}) lệch quá 365 ngày so với period_end ({pe_ts.strftime('%Y-%m-%d')})",
+            )
+        if gap_days > 120:
+            warnings.append(
+                f"price_date ({p_ts.strftime('%Y-%m-%d')}) cách period_end ({pe_ts.strftime('%Y-%m-%d')}) {gap_days} ngày"
+            )
+    elif p_ts is not None:
+        if p_ts.year < year or p_ts.year > year + 1:
+            return (
+                STATUS_NOT_COMPARABLE,
+                f"price_date ({p_ts.strftime('%Y-%m-%d')}) không phù hợp với năm tài chính {year}",
+            )
+
+    # Đối chiếu với ngày chốt shares_outstanding nếu bộ dữ liệu có cột shares_date / shares_as_of_date
+    for scol in ("shares_date", "shares_as_of_date"):
+        if scol in row.index and not is_blank(row.get(scol)):
+            s_ts, s_err = parse_date_strict(row.get(scol))
+            if s_err == "invalid":
+                return STATUS_INVALID_INPUT, f"{scol} không hợp lệ: {row.get(scol)!r}"
+            if s_ts is not None and p_ts is not None:
+                sd_gap = abs((p_ts - s_ts).days)
+                if sd_gap > 31:
+                    return (
+                        STATUS_NOT_COMPARABLE,
+                        f"price_date ({p_ts.strftime('%Y-%m-%d')}) không khớp ngày chốt cổ phiếu {scol} ({s_ts.strftime('%Y-%m-%d')}, lệch {sd_gap} ngày)",
+                    )
+
+    return None, join_warnings(*warnings)
 
 
 # =============================================================================
-# NHÓM 11: 8 CHỈ TIÊU ĐẶC THÙ TỪ BẢNG TRANSPORT_OPERATIONS
+# TÍNH CHỈ TIÊU ĐẶC THÙ NGÀNH VẬN TẢI (8 MÃ PHÂN KHÚC TRONG NHÓM 11)
 # =============================================================================
+
+def _format_transport_metric_name(
+    base_metric: str,
+    segment_id: str,
+    include_segment_in_metric: bool,
+) -> str:
+    """
+    Đồng bộ mã chỉ tiêu đặc thù (Lỗi 5):
+    - Nếu segment_id là ALL/TOTAL/WHOLE/COMPANY/CONSOLIDATED hoặc rỗng -> giữ nguyên mã chuẩn.
+    - Chỉ thêm hậu tố __<segment_id> cho phân khúc cụ thể khi include_segment_in_metric=True.
+    """
+    seg_clean = str(segment_id).strip()
+    if not include_segment_in_metric or seg_clean.upper() in COMPANY_WIDE_SEGMENT_IDS:
+        return base_metric
+    return f"{base_metric}__{seg_clean}"
+
+
+def _is_confirmed_container_segment(row: pd.Series) -> bool:
+    if "is_container_fleet" in row.index and not is_blank(row.get("is_container_fleet")):
+        v = str(row.get("is_container_fleet")).strip().lower()
+        return v in {"true", "1", "yes"}
+    seg_id = "" if is_blank(row.get("segment_id")) else str(row.get("segment_id")).strip().lower()
+    seg_name = "" if is_blank(row.get("segment_name")) else str(row.get("segment_name")).strip().lower()
+    combined = f"{seg_id} {seg_name}"
+    return any(tok in combined for tok in ("container", "cont", "teu"))
+
 
 def calculate_transport_ratios(
-    transport_df: Optional[pd.DataFrame],
+    transport_df: pd.DataFrame,
     *,
+    vctx: ValidationContext,
     apply_unit_multiplier: bool = False,
     money_unit_to_vnd: float = 1.0,
+    target_years: Optional[Sequence[int]] = None,
     include_segment_in_metric: bool = True,
-    target_years: Optional[Iterable[int]] = None,
-) -> pd.DataFrame:
-    """
-    Tính 8 mã chỉ tiêu đặc thù vận tải/cảng biển/logistics trên bảng Transport_Operations.
-    - Nếu `include_segment_in_metric=True`, mã chỉ tiêu có dạng `<metric>__<segment_id>`
-      để giữ khóa duy nhất (company_id, year, metric) khi ghép vào Ratio_Results.
-    """
+    fx_rates_to_vnd: Optional[Dict[Any, float]] = None,
+) -> List[Dict[str, Any]]:
+    """Tính 8 chỉ tiêu đặc thù phân khúc từ bảng Transport_Operations."""
     if transport_df is None or transport_df.empty:
-        return pd.DataFrame(columns=RATIO_RESULTS_COLUMNS)
+        return []
 
-    df = normalize_monetary_units(transport_df, TRANSPORT_MONETARY_COLUMNS) if apply_unit_multiplier else transport_df.copy()
-    target_set = {int(y) for y in target_years} if target_years is not None else None
-    rows: list[dict[str, Any]] = []
+    df_to, unit_errs = normalize_monetary_units(
+        transport_df,
+        TRANSPORT_MONETARY_COLUMNS,
+        apply_unit_multiplier=apply_unit_multiplier,
+    )
 
-    for _, row in df.iterrows():
-        yr = row.get("year")
-        if not is_valid_number(yr):
+    results: List[Dict[str, Any]] = []
+    seen_keys: Set[Tuple[str, int, str]] = set()
+    target_year_set = set(int(y) for y in target_years) if target_years is not None else None
+
+    for idx, row in df_to.iterrows():
+        cid_raw = row.get("company_id")
+        yr_raw = row.get("year")
+        if is_blank(cid_raw) or is_blank(yr_raw):
             continue
-        yr_int = int(yr)
-        if target_set is not None and yr_int not in target_set:
+        yr_f, yr_err = parse_numeric_strict(yr_raw)
+        if yr_err is not None or yr_f is None or not float(yr_f).is_integer():
+            continue
+        cid = str(cid_raw).strip().upper()
+        year = int(yr_f)
+        if target_year_set is not None and year not in target_year_set:
             continue
 
-        cid = get_str(row, "company_id")
-        icb = get_str(row, "industry_icb_l3")
-        src = get_str(row, "source")
-        seg_id = get_str(row, "segment_id")
-        seg_name = get_str(row, "segment_name") or ""
-        seg_note = f"segment={seg_id or seg_name}" if (seg_id or seg_name) else None
+        seg_id = "" if is_blank(row.get("segment_id")) else str(row.get("segment_id")).strip()
+        key = (cid, year, seg_id)
+        if key in seen_keys:
+            raise ValueError(f"Trùng khóa phân khúc trong Transport_Operations: {key}")
+        seen_keys.add(key)
 
-        def mkey(base_metric: str) -> str:
-            return f"{base_metric}__{seg_id}" if (include_segment_in_metric and seg_id) else base_metric
+        row_key = f"{cid}-{year}-{seg_id or 'NO_SEG'}"
+        icb = row.get("industry_icb_l3")
+        src = row.get("source")
+        currency = "VND" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
 
-        def add(base_metric: str, val: Optional[float], unit: str, status: str, warn: Optional[str] = None) -> None:
-            rows.append(make_result_row(
-                cid, yr_int, mkey(base_metric), val, unit, status,
-                industry_icb_l3=icb, source=src, warning=join_warnings(seg_note, warn),
-            ))
+        money_scale, scale_err = get_row_money_scale_to_vnd(row, money_unit_to_vnd)
+        if idx in unit_errs:
+            money_scale, scale_err = None, unit_errs[idx]
 
-        seg_rev = get_num(row, "segment_revenue")
-        seg_prof = get_num(row, "segment_profit")
-        fuel = get_num(row, "fuel_expense")
-        port_teu = get_num(row, "port_throughput_teu")
-        port_cap = get_num(row, "port_capacity_teu")
-        ship_teu = get_num(row, "shipping_volume_teu")
-        cargo_ton = get_num(row, "cargo_volume_ton")
-        vessels = get_num(row, "fleet_vessels")
-        dwt = get_num(row, "fleet_capacity_dwt")
-        teu_cap = get_num(row, "fleet_capacity_teu")
+        fx_rate, fx_err = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
 
-        seg_rev_vnd = seg_rev * money_unit_to_vnd if seg_rev is not None else None
+        def rf(col: str) -> Tuple[Optional[float], Optional[str]]:
+            return read_field(row, col, vctx, "Transport_Operations", row_key)
 
-        # Chỉ xuất chỉ tiêu liên quan khi ít nhất 1 biến đặc thù của nhóm đó có dữ liệu (tránh ép chỉ tiêu vào DN không có hoạt động)
-        if port_teu is not None or port_cap is not None:
-            v, s, w = safe_divide(port_teu, port_cap, denom_label="port_capacity_teu", num_label="port_throughput_teu")
-            if s == STATUS_OK and v is not None and v > 1.0:
-                w = join_warnings(w, "Công suất vượt 100%; cần kiểm tra phạm vi cảng/kỳ, không tự cắt")
-            add("port_utilization", v, "ratio", s, w)
+        def emit(base_metric: str, val: Optional[float], unit: str, status: str, warn: Optional[str]) -> None:
+            m_name = _format_transport_metric_name(base_metric, seg_id, include_segment_in_metric)
+            extra_warn = vctx.metric_warnings("Transport_Operations", row_key, base_metric, cid)
+            results.append(
+                make_result_row(
+                    company_id=cid,
+                    year=year,
+                    industry_icb_l3=icb,
+                    metric=m_name,
+                    value=val,
+                    unit=unit,
+                    status=status,
+                    warning=join_warnings(warn, extra_warn),
+                    source=src,
+                )
+            )
 
-        if port_teu is not None:
-            v, s, w = safe_divide(seg_rev_vnd, port_teu, denom_label="port_throughput_teu", num_label="segment_revenue")
-            add("port_revenue_per_teu", v, "VND/TEU", s, w)
+        seg_rev, seg_rev_err = rf("segment_revenue")
+        seg_prof, seg_prof_err = rf("segment_profit")
+        fuel_exp, fuel_err = rf("fuel_expense")
+        port_tp, port_tp_err = rf("port_throughput_teu")
+        port_cap, port_cap_err = rf("port_capacity_teu")
+        ship_teu, ship_teu_err = rf("shipping_volume_teu")
+        cargo_ton, cargo_ton_err = rf("cargo_volume_ton")
+        vessels, vessels_err = rf("fleet_vessels")
+        dwt, dwt_err = rf("fleet_capacity_dwt")
+        teu_cap, teu_cap_err = rf("fleet_capacity_teu")
 
-        if ship_teu is not None:
-            v, s, w = safe_divide(seg_rev_vnd, ship_teu, denom_label="shipping_volume_teu", num_label="segment_revenue")
-            add("shipping_revenue_per_teu", v, "VND/TEU", s, w)
+        def revenue_in_vnd() -> Tuple[Optional[float], Optional[str], Optional[str]]:
+            if seg_rev_err == STATUS_INVALID_INPUT:
+                return None, STATUS_INVALID_INPUT, "segment_revenue không hợp lệ"
+            if seg_rev is None:
+                return None, STATUS_MISSING, "Thiếu segment_revenue"
+            if seg_rev < 0:
+                return None, STATUS_INVALID_INPUT, f"segment_revenue âm bất thường ({seg_rev:g})"
+            if scale_err is not None or money_scale is None:
+                return None, scale_err or STATUS_MISSING, "Thiếu hoặc sai đơn vị (unit) cho segment_revenue"
+            if currency != "VND":
+                if fx_err == "invalid":
+                    return None, STATUS_INVALID_INPUT, f"Tỷ giá quy đổi {currency}->VND không hợp lệ"
+                if fx_rate is None:
+                    return None, STATUS_NOT_COMPARABLE, f"segment_revenue bằng {currency} thiếu tỷ giá xác minh sang VND"
+                return seg_rev * money_scale * fx_rate, None, f"Đã quy đổi từ {currency} sang VND"
+            return seg_rev * money_scale, None, None
 
-        if cargo_ton is not None:
-            v, s, w = safe_divide(seg_rev_vnd, cargo_ton, denom_label="cargo_volume_ton", num_label="segment_revenue")
-            add("revenue_per_ton", v, "VND/ton", s, w)
+        # 1. port_utilization = port_throughput_teu / port_capacity_teu
+        if port_tp is not None or port_cap is not None or port_tp_err == STATUS_INVALID_INPUT or port_cap_err == STATUS_INVALID_INPUT:
+            if port_tp_err == STATUS_INVALID_INPUT or port_cap_err == STATUS_INVALID_INPUT:
+                emit("port_utilization", None, "ratio", STATUS_INVALID_INPUT, "Dữ liệu sản lượng/công suất cảng không hợp lệ")
+            elif (port_tp is not None and port_tp < 0) or (port_cap is not None and port_cap < 0):
+                emit("port_utilization", None, "ratio", STATUS_INVALID_INPUT, "Sản lượng hoặc công suất cảng âm bất thường")
+            else:
+                v, st, w = safe_divide(port_tp, port_cap, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="port_throughput_teu", denom_name="port_capacity_teu")
+                emit("port_utilization", v, "ratio", st, w)
 
-        if fuel is not None:
-            v, s, w = safe_divide(fuel, seg_rev, denom_label="segment_revenue", num_label="fuel_expense")
-            add("fuel_cost_ratio", v, "ratio", s, w)
+        # 2. port_revenue_per_teu = segment_revenue_vnd / port_throughput_teu
+        if port_tp is not None or port_tp_err == STATUS_INVALID_INPUT:
+            rev_vnd, rev_st, rev_w = revenue_in_vnd()
+            if rev_st is not None:
+                emit("port_revenue_per_teu", None, "VND/TEU", rev_st, rev_w)
+            elif port_tp_err == STATUS_INVALID_INPUT or (port_tp is not None and port_tp < 0):
+                emit("port_revenue_per_teu", None, "VND/TEU", STATUS_INVALID_INPUT, "port_throughput_teu âm hoặc không hợp lệ")
+            else:
+                v, st, w = safe_divide(rev_vnd, port_tp, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="segment_revenue", denom_name="port_throughput_teu")
+                emit("port_revenue_per_teu", v, "VND/TEU", st, join_warnings(rev_w, w))
 
-        if seg_prof is not None or seg_rev is not None:
-            v, s, w = safe_divide(seg_prof, seg_rev, denom_label="segment_revenue", num_label="segment_profit")
-            add("segment_margin", v, "ratio", s, w)
+        # 3. segment_margin = segment_profit / segment_revenue
+        if seg_prof is not None or seg_prof_err == STATUS_INVALID_INPUT:
+            if seg_prof_err == STATUS_INVALID_INPUT or seg_rev_err == STATUS_INVALID_INPUT:
+                emit("segment_margin", None, "ratio", STATUS_INVALID_INPUT, "segment_profit hoặc segment_revenue không hợp lệ")
+            elif seg_rev is not None and seg_rev < 0:
+                emit("segment_margin", None, "ratio", STATUS_INVALID_INPUT, f"segment_revenue âm bất thường ({seg_rev:g})")
+            else:
+                v, st, w = safe_divide(seg_prof, seg_rev, require_positive_denom=True, allow_negative_num=True,
+                                       num_name="segment_profit", denom_name="segment_revenue")
+                emit("segment_margin", v, "ratio", st, w)
 
-        if dwt is not None:
-            v, s, w = safe_divide(dwt, vessels, denom_label="fleet_vessels", num_label="fleet_capacity_dwt")
-            add("fleet_dwt_per_vessel", v, "DWT/vessel", s, w)
+        # 4. shipping_revenue_per_teu = segment_revenue_vnd / shipping_volume_teu
+        if ship_teu is not None or ship_teu_err == STATUS_INVALID_INPUT:
+            rev_vnd, rev_st, rev_w = revenue_in_vnd()
+            if rev_st is not None:
+                emit("shipping_revenue_per_teu", None, "VND/TEU", rev_st, rev_w)
+            elif ship_teu_err == STATUS_INVALID_INPUT or (ship_teu is not None and ship_teu < 0):
+                emit("shipping_revenue_per_teu", None, "VND/TEU", STATUS_INVALID_INPUT, "shipping_volume_teu âm hoặc không hợp lệ")
+            else:
+                v, st, w = safe_divide(rev_vnd, ship_teu, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="segment_revenue", denom_name="shipping_volume_teu")
+                emit("shipping_revenue_per_teu", v, "VND/TEU", st, join_warnings(rev_w, w))
 
-        if teu_cap is not None:
-            v, s, w = safe_divide(teu_cap, vessels, denom_label="fleet_vessels", num_label="fleet_capacity_teu")
-            container_hint = any(k in seg_name.lower() for k in ("container", "tàu container", "shipping"))
-            c_warn = None if container_hint else "Cần xác nhận fleet_vessels chỉ đếm tàu container cùng phạm vi tử số"
-            add("fleet_teu_per_vessel", v, "TEU/vessel", s, join_warnings(c_warn, w))
+        # 5. fuel_cost_ratio = fuel_expense / segment_revenue
+        if fuel_exp is not None or fuel_err == STATUS_INVALID_INPUT:
+            if fuel_err == STATUS_INVALID_INPUT or seg_rev_err == STATUS_INVALID_INPUT:
+                emit("fuel_cost_ratio", None, "ratio", STATUS_INVALID_INPUT, "fuel_expense hoặc segment_revenue không hợp lệ")
+            elif (fuel_exp is not None and fuel_exp < 0) or (seg_rev is not None and seg_rev < 0):
+                emit("fuel_cost_ratio", None, "ratio", STATUS_INVALID_INPUT, "fuel_expense hoặc segment_revenue âm bất thường")
+            else:
+                v, st, w = safe_divide(fuel_exp, seg_rev, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="fuel_expense", denom_name="segment_revenue")
+                emit("fuel_cost_ratio", v, "ratio", st, w)
 
-    return pd.DataFrame(rows, columns=RATIO_RESULTS_COLUMNS)
+        # 6. fleet_dwt_per_vessel = fleet_capacity_dwt / fleet_vessels
+        if dwt is not None or dwt_err == STATUS_INVALID_INPUT:
+            if dwt_err == STATUS_INVALID_INPUT or vessels_err == STATUS_INVALID_INPUT:
+                emit("fleet_dwt_per_vessel", None, "DWT/vessel", STATUS_INVALID_INPUT, "fleet_capacity_dwt hoặc fleet_vessels không hợp lệ")
+            elif (dwt is not None and dwt < 0) or (vessels is not None and vessels < 0):
+                emit("fleet_dwt_per_vessel", None, "DWT/vessel", STATUS_INVALID_INPUT, "fleet_capacity_dwt hoặc fleet_vessels âm bất thường")
+            else:
+                v, st, w = safe_divide(dwt, vessels, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="fleet_capacity_dwt", denom_name="fleet_vessels")
+                emit("fleet_dwt_per_vessel", v, "DWT/vessel", st, w)
+
+        # 7. fleet_teu_per_vessel = fleet_capacity_teu / fleet_vessels (chỉ cho đội tàu container)
+        if teu_cap is not None or teu_cap_err == STATUS_INVALID_INPUT:
+            if not _is_confirmed_container_segment(row):
+                emit("fleet_teu_per_vessel", None, "TEU/vessel", STATUS_NOT_APPLICABLE,
+                     "Chưa xác nhận đội tàu chuyên container cùng phạm vi; không tính fleet_teu_per_vessel")
+            elif teu_cap_err == STATUS_INVALID_INPUT or vessels_err == STATUS_INVALID_INPUT:
+                emit("fleet_teu_per_vessel", None, "TEU/vessel", STATUS_INVALID_INPUT, "fleet_capacity_teu hoặc fleet_vessels không hợp lệ")
+            elif (teu_cap is not None and teu_cap < 0) or (vessels is not None and vessels < 0):
+                emit("fleet_teu_per_vessel", None, "TEU/vessel", STATUS_INVALID_INPUT, "fleet_capacity_teu hoặc fleet_vessels âm bất thường")
+            else:
+                v, st, w = safe_divide(teu_cap, vessels, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="fleet_capacity_teu", denom_name="fleet_vessels")
+                emit("fleet_teu_per_vessel", v, "TEU/vessel", st, w)
+
+        # 8. revenue_per_ton = segment_revenue_vnd / cargo_volume_ton
+        if cargo_ton is not None or cargo_ton_err == STATUS_INVALID_INPUT:
+            rev_vnd, rev_st, rev_w = revenue_in_vnd()
+            if rev_st is not None:
+                emit("revenue_per_ton", None, "VND/ton", rev_st, rev_w)
+            elif cargo_ton_err == STATUS_INVALID_INPUT or (cargo_ton is not None and cargo_ton < 0):
+                emit("revenue_per_ton", None, "VND/ton", STATUS_INVALID_INPUT, "cargo_volume_ton âm hoặc không hợp lệ")
+            else:
+                v, st, w = safe_divide(rev_vnd, cargo_ton, require_positive_denom=True, allow_negative_num=False,
+                                       num_name="segment_revenue", denom_name="cargo_volume_ton")
+                emit("revenue_per_ton", v, "VND/ton", st, join_warnings(rev_w, w))
+
+    return results
 
 
 # =============================================================================
-# ENTRY POINT CHÍNH CỦA MODULE
+# HÀM CHÍNH: TÍNH 51 MÃ CHỈ TIÊU TÀI CHÍNH
 # =============================================================================
 
 def calculate_financial_ratios(
-    financials_df: pd.DataFrame,
+    financials_df: Optional[pd.DataFrame] = None,
     *,
     transport_df: Optional[pd.DataFrame] = None,
+    validation_result: Optional[Any] = None,
+    validation_issues: Optional[Any] = None,
     apply_unit_multiplier: bool = False,
     money_unit_to_vnd: float = 1.0,
-    target_years: Optional[Iterable[int]] = None,
+    target_years: Optional[Sequence[int]] = None,
     cagr_base_year: Optional[int] = None,
     cagr_end_year: Optional[int] = None,
     include_segment_in_metric: bool = True,
+    fx_rates_to_vnd: Optional[Dict[Any, float]] = None,
+    require_price_date: bool = False,
 ) -> pd.DataFrame:
     """
-    Tính toàn bộ 51 mã chỉ tiêu thuộc financial_ratios.py (trừ 5 mã dòng tiền và 2 mã DuPont).
-    Đầu vào mặc định là DataFrame đã chuẩn hóa từ validate_data.py.
+    Tính 51 mã chỉ tiêu chuẩn (Nhóm 1, 2, 3, 4, 5, 7, 9, 11) và trả về DataFrame
+    đúng schema 15 cột `Ratio_Results`.
     """
-    if financials_df is None or financials_df.empty:
+    fin_df, to_df, vctx = extract_validation_inputs(
+        financials_df, transport_df, validation_result, validation_issues
+    )
+
+    if fin_df.empty:
         return pd.DataFrame(columns=RATIO_RESULTS_COLUMNS)
 
-    df = normalize_monetary_units(financials_df, FINANCIAL_MONETARY_COLUMNS) if apply_unit_multiplier else financials_df.copy()
-    target_set = {int(y) for y in target_years} if target_years is not None else None
+    # Kiểm tra thiếu khóa hoặc trùng khóa (company_id, year) trước khi tính
+    fin_df, unit_errs = normalize_monetary_units(
+        fin_df, FINANCIAL_MONETARY_COLUMNS, apply_unit_multiplier=apply_unit_multiplier
+    )
 
-    row_records: list[dict[str, Any]] = []
-    for _, row in df.iterrows():
-        yr = row.get("year")
-        if not is_valid_number(yr):
+    company_year_rows: Dict[str, Dict[int, Tuple[int, pd.Series]]] = {}
+    for idx, row in fin_df.iterrows():
+        cid_raw = row.get("company_id")
+        yr_raw = row.get("year")
+        if is_blank(cid_raw) or is_blank(yr_raw):
+            raise ValueError(f"Dòng {idx} trong Financials thiếu khóa company_id hoặc year.")
+        yr_f, yr_err = parse_numeric_strict(yr_raw)
+        if yr_err is not None or yr_f is None or not float(yr_f).is_integer():
+            raise ValueError(f"Dòng {idx} trong Financials có year không hợp lệ: {yr_raw!r}")
+        cid = str(cid_raw).strip().upper()
+        year = int(yr_f)
+        if year in company_year_rows.setdefault(cid, {}):
+            raise ValueError(f"Trùng khóa (company_id, year) trong Financials: ({cid}, {year})")
+        company_year_rows[cid][year] = (idx, row)
+
+    target_year_set = set(int(y) for y in target_years) if target_years is not None else None
+    rows_out: List[Dict[str, Any]] = []
+
+    for cid, year_map in company_year_rows.items():
+        sorted_years = sorted(year_map.keys())
+        analysis_years = [y for y in sorted_years if (target_year_set is None or y in target_year_set)]
+        if not analysis_years:
             continue
-        if target_set is not None and int(yr) not in target_set:
-            continue
-        row_records.extend(_compute_single_row_ratios(row, money_unit_to_vnd=money_unit_to_vnd))
 
-    parts: list[pd.DataFrame] = [
-        pd.DataFrame(row_records, columns=RATIO_RESULTS_COLUMNS),
-        calculate_growth_ratios(
-            df,
-            target_years=target_years,
-            cagr_base_year=cagr_base_year,
-            cagr_end_year=cagr_end_year,
-        ),
-    ]
+        # Xác định cặp năm CAGR rõ ràng (không tự dính năm phụ 2020 nếu đã lọc target_years)
+        eff_cagr_end = int(cagr_end_year) if cagr_end_year is not None else max(analysis_years)
+        if cagr_base_year is not None:
+            eff_cagr_base: Optional[int] = int(cagr_base_year)
+        else:
+            cand_bases = [y for y in analysis_years if y < eff_cagr_end]
+            eff_cagr_base = min(cand_bases) if cand_bases else None
 
-    if transport_df is not None and not transport_df.empty:
-        parts.append(
+        for year in analysis_years:
+            idx, row = year_map[year]
+            row_key = f"{cid}-{year}"
+            icb = row.get("industry_icb_l3")
+            src = row.get("source")
+            currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
+            money_unit_label = currency if currency else "money"
+            scope = "" if is_blank(row.get("statement_scope")) else str(row.get("statement_scope")).strip().lower()
+
+            vals, errs, derived_notes = derive_intermediate_fields(row, vctx, row_key)
+            period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row)
+            row_codes = vctx.get_row_issue_codes("Financials", row_key, cid)
+            missing_scope_warn = "Thiếu statement_scope; chưa xác nhận phạm vi BCTC" if (not scope or "MISSING_SCOPE" in row_codes) else None
+
+            unit_block_status: Optional[str] = unit_errs.get(idx)
+            if unit_block_status is None:
+                if "INVALID_UNIT" in row_codes:
+                    unit_block_status = STATUS_INVALID_INPUT
+                elif "MISSING_UNIT" in row_codes:
+                    unit_block_status = STATUS_MISSING
+
+            def emit(metric: str, val: Optional[float], unit: str, status: str, warn: Optional[str] = None) -> None:
+                final_val = val
+                final_status = status
+                final_warn = join_warnings(warn, vctx.metric_warnings("Financials", row_key, metric, cid))
+
+                # Tích hợp có chọn lọc cảnh báo kỳ không chuẩn 12 tháng từ validate_data.py
+                if period_issue_msg:
+                    if metric in ANNUAL_FLOW_METRICS and final_status == STATUS_OK:
+                        final_val = None
+                        final_status = STATUS_NOT_COMPARABLE
+                        final_warn = join_warnings(final_warn, period_issue_msg)
+                    elif final_status == STATUS_OK:
+                        final_warn = join_warnings(final_warn, period_issue_msg)
+
+                if missing_scope_warn and final_status == STATUS_OK:
+                    final_warn = join_warnings(final_warn, missing_scope_warn)
+
+                rows_out.append(
+                    make_result_row(
+                        company_id=cid,
+                        year=year,
+                        industry_icb_l3=icb,
+                        metric=metric,
+                        value=final_val,
+                        unit=unit,
+                        status=final_status,
+                        warning=final_warn,
+                        source=src,
+                    )
+                )
+
+            # Kiểm tra trước các biến bình quân dùng lại nhiều nơi
+            inv_applicable = True
+            if "inventory_applicable" in row.index and not is_blank(row.get("inventory_applicable")):
+                inv_applicable = str(row.get("inventory_applicable")).strip().lower() not in {"false", "0", "no"}
+
+            # avg_assets (không cho phép assets_begin/end âm)
+            if _check_any_invalid_input(errs, ("assets_begin", "assets_end")):
+                avg_assets, avg_assets_st, avg_assets_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("assets_begin", "assets_end"))
+            else:
+                avg_assets, avg_assets_st, avg_assets_w = compute_average(
+                    vals["assets_begin"], vals["assets_end"], field_label="tài sản", allow_negative_components=False
+                )
+
+            # avg_equity (cho phép kiểm tra VCSH âm / đổi dấu)
+            if _check_any_invalid_input(errs, ("equity_begin", "equity_end")):
+                avg_eq, avg_eq_st, avg_eq_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("equity_begin", "equity_end"))
+            else:
+                avg_eq, avg_eq_st, avg_eq_w = compute_average(
+                    vals["equity_begin"], vals["equity_end"], field_label="VCSH", allow_negative_components=True, check_sign_flip=True
+                )
+
+            # avg_equity_parent
+            if _check_any_invalid_input(errs, ("equity_parent_begin", "equity_parent_end")):
+                avg_eq_p, avg_eq_p_st, avg_eq_p_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("equity_parent_begin", "equity_parent_end"))
+            else:
+                avg_eq_p, avg_eq_p_st, avg_eq_p_w = compute_average(
+                    vals["equity_parent_begin"], vals["equity_parent_end"], field_label="VCSH công ty mẹ", allow_negative_components=True, check_sign_flip=True
+                )
+
+            # avg_net_ppe
+            if _check_any_invalid_input(errs, ("net_ppe_begin", "net_ppe_end")):
+                avg_ppe, avg_ppe_st, avg_ppe_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("net_ppe_begin", "net_ppe_end"))
+            else:
+                avg_ppe, avg_ppe_st, avg_ppe_w = compute_average(
+                    vals["net_ppe_begin"], vals["net_ppe_end"], field_label="TSCĐ thuần", allow_negative_components=False
+                )
+
+            # avg_inventory
+            if not inv_applicable:
+                avg_inv, avg_inv_st, avg_inv_w = None, STATUS_NOT_APPLICABLE, "Doanh nghiệp không áp dụng hàng tồn kho"
+            elif _check_any_invalid_input(errs, ("inventory_begin", "inventory_end")):
+                avg_inv, avg_inv_st, avg_inv_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("inventory_begin", "inventory_end"))
+            else:
+                avg_inv, avg_inv_st, avg_inv_w = compute_average(
+                    vals["inventory_begin"], vals["inventory_end"], field_label="hàng tồn kho", allow_negative_components=False
+                )
+
+            # avg_receivables
+            if _check_any_invalid_input(errs, ("receivables_begin", "receivables_end")):
+                avg_rec, avg_rec_st, avg_rec_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("receivables_begin", "receivables_end"))
+            else:
+                avg_rec, avg_rec_st, avg_rec_w = compute_average(
+                    vals["receivables_begin"], vals["receivables_end"], field_label="phải thu", allow_negative_components=False
+                )
+
+            # avg_payables
+            if _check_any_invalid_input(errs, ("payables_begin", "payables_end")):
+                avg_pay, avg_pay_st, avg_pay_w = None, STATUS_INVALID_INPUT, _check_any_invalid_input(errs, ("payables_begin", "payables_end"))
+            else:
+                avg_pay, avg_pay_st, avg_pay_w = compute_average(
+                    vals["payables_begin"], vals["payables_end"], field_label="phải trả", allow_negative_components=False
+                )
+
+            # Kiểm tra revenue & cogs không âm
+            rev_bad = _check_any_invalid_input(errs, ("revenue",))
+            rev_neg = (vals["revenue"] is not None and vals["revenue"] < 0)
+            cogs_bad = _check_any_invalid_input(errs, ("cogs",))
+            cogs_neg = (vals["cogs"] is not None and vals["cogs"] < 0)
+
+            # -----------------------------------------------------------------
+            # NHÓM 1: KHẢ NĂNG SINH LỜI (7 mã)
+            # -----------------------------------------------------------------
+            for m_name, num_key in (
+                ("gross_margin", "gross_profit"),
+                ("ebit_margin", "ebit"),
+                ("ebitda_margin", "ebitda"),
+                ("ROS", "net_income"),
+            ):
+                bad = _check_any_invalid_input(errs, (num_key, "revenue"))
+                if bad:
+                    emit(m_name, None, "ratio", STATUS_INVALID_INPUT, bad)
+                elif rev_neg:
+                    emit(m_name, None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({vals['revenue']:g})")
+                else:
+                    v, st, w = safe_divide(vals[num_key], vals["revenue"], require_positive_denom=True,
+                                           allow_negative_num=True, num_name=num_key, denom_name="revenue")
+                    emit(m_name, v, "ratio", st, join_warnings(derived_notes.get(num_key), w))
+
+            # ROA = net_income / avg_assets
+            if errs.get("net_income") == STATUS_INVALID_INPUT:
+                emit("ROA", None, "ratio", STATUS_INVALID_INPUT, "net_income không hợp lệ")
+            elif avg_assets_st != STATUS_OK:
+                emit("ROA", None, "ratio", avg_assets_st, avg_assets_w)
+            else:
+                v, st, w = safe_divide(vals["net_income"], avg_assets, require_positive_denom=True,
+                                       allow_negative_num=True, num_name="net_income", denom_name="avg_assets")
+                emit("ROA", v, "ratio", st, w)
+
+            # ROE = net_income / avg_equity
+            if errs.get("net_income") == STATUS_INVALID_INPUT:
+                emit("ROE", None, "ratio", STATUS_INVALID_INPUT, "net_income không hợp lệ")
+            elif avg_eq_st != STATUS_OK:
+                emit("ROE", None, "ratio", avg_eq_st, avg_eq_w)
+            else:
+                v, st, w = safe_divide(vals["net_income"], avg_eq, require_positive_denom=True,
+                                       allow_negative_num=True, num_name="net_income", denom_name="avg_equity")
+                emit("ROE", v, "ratio", st, w)
+
+            # ROE_PARENT = net_income_parent / avg_equity_parent
+            if scope == "separate" and vals["net_income_parent"] is None and vals["equity_parent_end"] is None:
+                emit("ROE_PARENT", None, "ratio", STATUS_NOT_APPLICABLE, "BCTC riêng (separate) không áp dụng ROE_PARENT")
+            elif errs.get("net_income_parent") == STATUS_INVALID_INPUT:
+                emit("ROE_PARENT", None, "ratio", STATUS_INVALID_INPUT, "net_income_parent không hợp lệ")
+            elif avg_eq_p_st != STATUS_OK:
+                emit("ROE_PARENT", None, "ratio", avg_eq_p_st, avg_eq_p_w)
+            else:
+                v, st, w = safe_divide(vals["net_income_parent"], avg_eq_p, require_positive_denom=True,
+                                       allow_negative_num=True, num_name="net_income_parent", denom_name="avg_equity_parent")
+                emit("ROE_PARENT", v, "ratio", st, w)
+
+            # -----------------------------------------------------------------
+            # NHÓM 2: KHẢ NĂNG THANH TOÁN (4 mã)
+            # -----------------------------------------------------------------
+            # current_ratio
+            st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("current_assets", "current_liabilities"))
+            if st_chk is not None:
+                emit("current_ratio", None, "times", st_chk, w_chk)
+            else:
+                v, st, w = safe_divide(vals["current_assets"], vals["current_liabilities"],
+                                       require_positive_denom=True, allow_negative_num=False,
+                                       num_name="current_assets", denom_name="current_liabilities")
+                emit("current_ratio", v, "times", st, w)
+
+            # quick_ratio = (current_assets - inventory_end) / current_liabilities
+            if _check_any_invalid_input(errs, ("current_assets", "inventory_end", "current_liabilities")):
+                emit("quick_ratio", None, "times", STATUS_INVALID_INPUT,
+                     _check_any_invalid_input(errs, ("current_assets", "inventory_end", "current_liabilities")))
+            elif any(vals[k] is not None and vals[k] < 0 for k in ("current_assets", "inventory_end", "current_liabilities")):
+                emit("quick_ratio", None, "times", STATUS_INVALID_INPUT, "current_assets, inventory_end hoặc current_liabilities âm bất thường")
+            elif vals["current_assets"] is None or vals["current_liabilities"] is None or (vals["inventory_end"] is None and inv_applicable):
+                emit("quick_ratio", None, "times", STATUS_MISSING, "Thiếu dữ liệu đầu vào tính quick_ratio")
+            else:
+                inv_used = 0.0 if (vals["inventory_end"] is None and not inv_applicable) else float(vals["inventory_end"])
+                if inv_used > float(vals["current_assets"]):
+                    emit("quick_ratio", None, "times", STATUS_INVALID_INPUT,
+                         f"inventory_end ({inv_used:g}) > current_assets ({vals['current_assets']:g})")
+                else:
+                    v, st, w = safe_divide(float(vals["current_assets"]) - inv_used, vals["current_liabilities"],
+                                           require_positive_denom=True, allow_negative_num=False,
+                                           num_name="quick_assets", denom_name="current_liabilities")
+                    emit("quick_ratio", v, "times", st, w)
+
+            # cash_ratio = cash / current_liabilities
+            st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("cash", "current_liabilities"))
+            if st_chk is not None:
+                emit("cash_ratio", None, "times", st_chk, w_chk)
+            else:
+                v, st, w = safe_divide(vals["cash"], vals["current_liabilities"],
+                                       require_positive_denom=True, allow_negative_num=False,
+                                       num_name="cash", denom_name="current_liabilities")
+                emit("cash_ratio", v, "times", st, w)
+
+            # working_capital = current_assets - current_liabilities
+            if unit_block_status is not None:
+                emit("working_capital", None, money_unit_label, unit_block_status, "Thiếu hoặc sai đơn vị (unit) cho working_capital")
+            else:
+                st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("current_assets", "current_liabilities"))
+                if st_chk is not None:
+                    emit("working_capital", None, money_unit_label, st_chk, w_chk)
+                else:
+                    emit("working_capital", float(vals["current_assets"]) - float(vals["current_liabilities"]),
+                         money_unit_label, STATUS_OK, None)
+
+            # -----------------------------------------------------------------
+            # NHÓM 3: HIỆU QUẢ HOẠT ĐỘNG (5 mã — Lỗi 2: chặn âm bất thường)
+            # -----------------------------------------------------------------
+            # ATO = revenue / avg_assets
+            if rev_bad or rev_neg:
+                emit("ATO", None, "times", STATUS_INVALID_INPUT, rev_bad or f"revenue âm bất thường ({vals['revenue']:g})")
+            elif avg_assets_st != STATUS_OK:
+                emit("ATO", None, "times", avg_assets_st, avg_assets_w)
+            else:
+                v, st, w = safe_divide(vals["revenue"], avg_assets, require_positive_denom=True,
+                                       allow_negative_num=False, num_name="revenue", denom_name="avg_assets")
+                emit("ATO", v, "times", st, w)
+
+            # fixed_asset_turnover = revenue / avg_net_ppe
+            if rev_bad or rev_neg:
+                emit("fixed_asset_turnover", None, "times", STATUS_INVALID_INPUT, rev_bad or f"revenue âm bất thường ({vals['revenue']:g})")
+            elif avg_ppe_st != STATUS_OK:
+                emit("fixed_asset_turnover", None, "times", avg_ppe_st, avg_ppe_w)
+            else:
+                v, st, w = safe_divide(vals["revenue"], avg_ppe, require_positive_denom=True,
+                                       allow_negative_num=False, num_name="revenue", denom_name="avg_net_ppe")
+                emit("fixed_asset_turnover", v, "times", st, w)
+
+            # inventory_turnover = cogs / avg_inventory
+            if avg_inv_st == STATUS_NOT_APPLICABLE:
+                emit("inventory_turnover", None, "times", STATUS_NOT_APPLICABLE, avg_inv_w)
+            elif cogs_bad or cogs_neg:
+                emit("inventory_turnover", None, "times", STATUS_INVALID_INPUT, cogs_bad or f"cogs âm bất thường ({vals['cogs']:g})")
+            elif avg_inv_st != STATUS_OK:
+                emit("inventory_turnover", None, "times", avg_inv_st, avg_inv_w)
+            else:
+                v, st, w = safe_divide(vals["cogs"], avg_inv, require_positive_denom=True,
+                                       allow_negative_num=False, num_name="cogs", denom_name="avg_inventory")
+                emit("inventory_turnover", v, "times", st, w)
+
+            # receivables_turnover = revenue / avg_receivables (proxy)
+            if rev_bad or rev_neg:
+                emit("receivables_turnover", None, "times", STATUS_INVALID_INPUT, rev_bad or f"revenue âm bất thường ({vals['revenue']:g})")
+            elif avg_rec_st != STATUS_OK:
+                emit("receivables_turnover", None, "times", avg_rec_st, avg_rec_w)
+            else:
+                v, st, w = safe_divide(vals["revenue"], avg_rec, require_positive_denom=True,
+                                       allow_negative_num=False, num_name="revenue", denom_name="avg_receivables")
+                emit("receivables_turnover", v, "times", st, w)
+
+            # payables_turnover = cogs / avg_payables (proxy)
+            if cogs_bad or cogs_neg:
+                emit("payables_turnover", None, "times", STATUS_INVALID_INPUT, cogs_bad or f"cogs âm bất thường ({vals['cogs']:g})")
+            elif avg_pay_st != STATUS_OK:
+                emit("payables_turnover", None, "times", avg_pay_st, avg_pay_w)
+            else:
+                v, st, w = safe_divide(vals["cogs"], avg_pay, require_positive_denom=True,
+                                       allow_negative_num=False, num_name="cogs", denom_name="avg_payables")
+                emit("payables_turnover", v, "times", st, w)
+
+            # -----------------------------------------------------------------
+            # NHÓM 4: CƠ CẤU VỐN & KHẢ NĂNG TRẢ NỢ (7 mã)
+            # -----------------------------------------------------------------
+            # liabilities_to_assets
+            st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("total_liabilities", "assets_end"))
+            if st_chk is not None:
+                emit("liabilities_to_assets", None, "ratio", st_chk, w_chk)
+            else:
+                v, st, w = safe_divide(vals["total_liabilities"], vals["assets_end"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="total_liabilities", denom_name="assets_end")
+                emit("liabilities_to_assets", v, "ratio", st, w)
+
+            # liabilities_to_equity
+            bad_le = _check_any_invalid_input(errs, ("total_liabilities", "equity_end"))
+            if bad_le:
+                emit("liabilities_to_equity", None, "times", STATUS_INVALID_INPUT, bad_le)
+            elif vals["total_liabilities"] is not None and vals["total_liabilities"] < 0:
+                emit("liabilities_to_equity", None, "times", STATUS_INVALID_INPUT, "total_liabilities âm bất thường")
+            else:
+                v, st, w = safe_divide(vals["total_liabilities"], vals["equity_end"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="total_liabilities", denom_name="equity_end")
+                emit("liabilities_to_equity", v, "times", st, w)
+
+            # debt_to_assets
+            st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("total_debt", "assets_end"))
+            if st_chk is not None:
+                emit("debt_to_assets", None, "ratio", st_chk, w_chk)
+            else:
+                v, st, w = safe_divide(vals["total_debt"], vals["assets_end"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="total_debt", denom_name="assets_end")
+                emit("debt_to_assets", v, "ratio", st, join_warnings(derived_notes.get("total_debt"), w))
+
+            # debt_to_equity
+            bad_de = _check_any_invalid_input(errs, ("total_debt", "equity_end"))
+            if bad_de:
+                emit("debt_to_equity", None, "times", STATUS_INVALID_INPUT, bad_de)
+            elif vals["total_debt"] is not None and vals["total_debt"] < 0:
+                emit("debt_to_equity", None, "times", STATUS_INVALID_INPUT, "total_debt âm bất thường")
+            else:
+                v, st, w = safe_divide(vals["total_debt"], vals["equity_end"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="total_debt", denom_name="equity_end")
+                emit("debt_to_equity", v, "times", st, join_warnings(derived_notes.get("total_debt"), w))
+
+            # interest_coverage = ebit / interest_expense
+            bad_ic = _check_any_invalid_input(errs, ("ebit", "interest_expense"))
+            if bad_ic:
+                emit("interest_coverage", None, "times", STATUS_INVALID_INPUT, bad_ic)
+            elif vals["interest_expense"] is not None and vals["interest_expense"] < 0:
+                emit("interest_coverage", None, "times", STATUS_INVALID_INPUT, "interest_expense âm bất thường")
+            else:
+                v, st, w = safe_divide(vals["ebit"], vals["interest_expense"], require_positive_denom=True,
+                                       allow_negative_num=True, num_name="ebit", denom_name="interest_expense")
+                emit("interest_coverage", v, "times", st, join_warnings(derived_notes.get("ebit"), w))
+
+            # net_debt = total_debt - cash
+            net_debt_val: Optional[float] = None
+            net_debt_st = STATUS_OK
+            net_debt_w: Optional[str] = None
+            st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("total_debt", "cash"))
+            if unit_block_status is not None:
+                net_debt_st, net_debt_w = unit_block_status, "Thiếu hoặc sai đơn vị (unit) cho net_debt"
+            elif st_chk is not None:
+                net_debt_st, net_debt_w = st_chk, w_chk
+            else:
+                net_debt_val = float(vals["total_debt"]) - float(vals["cash"])
+                net_debt_w = derived_notes.get("total_debt")
+            emit("net_debt", net_debt_val, money_unit_label, net_debt_st, net_debt_w)
+
+            # net_debt_to_ebitda = net_debt / ebitda
+            if errs.get("ebitda") == STATUS_INVALID_INPUT:
+                emit("net_debt_to_ebitda", None, "times", STATUS_INVALID_INPUT, "ebitda không hợp lệ")
+            elif net_debt_st != STATUS_OK:
+                emit("net_debt_to_ebitda", None, "times", net_debt_st, net_debt_w)
+            else:
+                v, st, w = safe_divide(net_debt_val, vals["ebitda"], require_positive_denom=True,
+                                       allow_negative_num=True, num_name="net_debt", denom_name="ebitda")
+                emit("net_debt_to_ebitda", v, "times", st, join_warnings(derived_notes.get("ebitda"), w))
+
+            # -----------------------------------------------------------------
+            # NHÓM 5: TĂNG TRƯỞNG (6 mã)
+            # -----------------------------------------------------------------
+            prev_entry = year_map.get(year - 1)
+
+            def compute_yoy(metric: str, col: str, non_negative_col: bool = False) -> None:
+                if prev_entry is None:
+                    emit(metric, None, "ratio", STATUS_MISSING, f"Thiếu dữ liệu năm liền trước ({year - 1})")
+                    return
+                _, prev_row = prev_entry
+                prev_key = f"{cid}-{year - 1}"
+
+                # Kiểm tra tương đồng phạm vi BCTC, đồng tiền và kỳ báo cáo giữa năm t-1 và năm t
+                prev_scope = "" if is_blank(prev_row.get("statement_scope")) else str(prev_row.get("statement_scope")).strip().lower()
+                if scope and prev_scope and scope != prev_scope:
+                    emit(metric, None, "ratio", STATUS_NOT_COMPARABLE,
+                         f"Khác phạm vi BCTC giữa {year - 1} ({prev_scope}) và {year} ({scope})")
+                    return
+                if not scope or not prev_scope:
+                    emit(metric, None, "ratio", STATUS_NOT_COMPARABLE,
+                         f"Thiếu statement_scope ở năm {year - 1} hoặc {year}; không thể so sánh YoY")
+                    return
+
+                prev_curr = "" if is_blank(prev_row.get("currency")) else str(prev_row.get("currency")).strip().upper()
+                if currency and prev_curr and currency != prev_curr:
+                    emit(metric, None, "ratio", STATUS_NOT_COMPARABLE,
+                         f"Khác đồng tiền giữa {year - 1} ({prev_curr}) và {year} ({currency})")
+                    return
+
+                prev_period_msg = vctx.has_non_annual_period_issue("Financials", prev_key, prev_row)
+                if prev_period_msg:
+                    emit(metric, None, "ratio", STATUS_NOT_COMPARABLE, f"Năm {year - 1}: {prev_period_msg}")
+                    return
+
+                curr_val = vals.get(col)
+                curr_err = errs.get(col)
+                prev_val, prev_err = read_field(prev_row, col, vctx, "Financials", prev_key)
+
+                if curr_err == STATUS_INVALID_INPUT or prev_err == STATUS_INVALID_INPUT:
+                    emit(metric, None, "ratio", STATUS_INVALID_INPUT, f"Giá trị {col} không hợp lệ ở năm {year - 1} hoặc {year}")
+                    return
+                if curr_val is None or prev_val is None:
+                    emit(metric, None, "ratio", STATUS_MISSING, f"Thiếu {col} ở năm {year - 1} hoặc {year}")
+                    return
+                if non_negative_col and (curr_val < 0 or prev_val < 0):
+                    emit(metric, None, "ratio", STATUS_INVALID_INPUT,
+                         f"{col} âm bất thường (prev={prev_val:g}, curr={curr_val:g})")
+                    return
+                if prev_val == 0:
+                    emit(metric, None, "ratio", STATUS_ZERO_DENOM, f"{col} năm {year - 1} bằng 0")
+                    return
+                if prev_val < 0:
+                    abs_diff = curr_val - prev_val
+                    sign_str = f"+{abs_diff:g}" if abs_diff >= 0 else f"{abs_diff:g}"
+                    emit(metric, None, "ratio", STATUS_INVALID_DENOM,
+                         f"Kỳ gốc {col} ({year - 1}) âm ({prev_val:g}); chênh lệch tuyệt đối = {sign_str}")
+                    return
+
+                emit(metric, (curr_val - prev_val) / prev_val, "ratio", STATUS_OK, None)
+
+            compute_yoy("revenue_growth", "revenue", non_negative_col=True)
+            compute_yoy("net_income_growth", "net_income", non_negative_col=False)
+            compute_yoy("asset_growth", "assets_end", non_negative_col=True)
+            compute_yoy("equity_growth", "equity_end", non_negative_col=False)
+            compute_yoy("ocf_growth", "operating_cash_flow", non_negative_col=False)
+
+            # revenue_cagr (chỉ tính tại năm kết thúc CAGR)
+            if year == eff_cagr_end:
+                if eff_cagr_base is None or eff_cagr_base not in year_map or eff_cagr_base >= eff_cagr_end:
+                    emit("revenue_cagr", None, "ratio", STATUS_MISSING, "Không đủ năm gốc hợp lệ để tính revenue_cagr")
+                else:
+                    _, base_row = year_map[eff_cagr_base]
+                    base_key = f"{cid}-{eff_cagr_base}"
+                    base_scope = "" if is_blank(base_row.get("statement_scope")) else str(base_row.get("statement_scope")).strip().lower()
+                    base_curr = "" if is_blank(base_row.get("currency")) else str(base_row.get("currency")).strip().upper()
+                    base_period_msg = vctx.has_non_annual_period_issue("Financials", base_key, base_row)
+
+                    base_rev, base_rev_err = read_field(base_row, "revenue", vctx, "Financials", base_key)
+                    if base_scope and scope and base_scope != scope:
+                        emit("revenue_cagr", None, "ratio", STATUS_NOT_COMPARABLE,
+                             f"Khác phạm vi BCTC giữa {eff_cagr_base} ({base_scope}) và {eff_cagr_end} ({scope})")
+                    elif base_curr and currency and base_curr != currency:
+                        emit("revenue_cagr", None, "ratio", STATUS_NOT_COMPARABLE,
+                             f"Khác đồng tiền giữa {eff_cagr_base} ({base_curr}) và {eff_cagr_end} ({currency})")
+                    elif base_period_msg:
+                        emit("revenue_cagr", None, "ratio", STATUS_NOT_COMPARABLE, f"Năm gốc {eff_cagr_base}: {base_period_msg}")
+                    elif rev_bad or base_rev_err == STATUS_INVALID_INPUT:
+                        emit("revenue_cagr", None, "ratio", STATUS_INVALID_INPUT, "revenue không hợp lệ ở năm gốc hoặc năm cuối")
+                    elif vals["revenue"] is None or base_rev is None:
+                        emit("revenue_cagr", None, "ratio", STATUS_MISSING, f"Thiếu revenue năm {eff_cagr_base} hoặc {eff_cagr_end}")
+                    elif base_rev < 0 or vals["revenue"] < 0:
+                        emit("revenue_cagr", None, "ratio", STATUS_INVALID_INPUT, "revenue âm bất thường khi tính CAGR")
+                    elif base_rev == 0:
+                        emit("revenue_cagr", None, "ratio", STATUS_ZERO_DENOM, f"revenue năm gốc {eff_cagr_base} bằng 0")
+                    else:
+                        n_years = eff_cagr_end - eff_cagr_base
+                        emit("revenue_cagr", (vals["revenue"] / base_rev) ** (1.0 / n_years) - 1.0, "ratio", STATUS_OK, None)
+
+            # -----------------------------------------------------------------
+            # NHÓM 7: QUẢN TRỊ VỐN LƯU ĐỘNG (9 mã — tách bạch proxy & _CREDIT)
+            # -----------------------------------------------------------------
+            # DSO (proxy)
+            if rev_bad or rev_neg:
+                dso_v, dso_st, dso_w = None, STATUS_INVALID_INPUT, rev_bad or f"revenue âm bất thường ({vals['revenue']:g})"
+            elif avg_rec_st != STATUS_OK:
+                dso_v, dso_st, dso_w = None, avg_rec_st, avg_rec_w
+            else:
+                q, st, w = safe_divide(avg_rec, vals["revenue"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="avg_receivables", denom_name="revenue")
+                dso_v, dso_st, dso_w = (q * 365.0 if q is not None else None), st, w
+            emit("DSO", dso_v, "days", dso_st, dso_w)
+
+            # DIO
+            if avg_inv_st == STATUS_NOT_APPLICABLE:
+                dio_v, dio_st, dio_w = None, STATUS_NOT_APPLICABLE, avg_inv_w
+            elif cogs_bad or cogs_neg:
+                dio_v, dio_st, dio_w = None, STATUS_INVALID_INPUT, cogs_bad or f"cogs âm bất thường ({vals['cogs']:g})"
+            elif avg_inv_st != STATUS_OK:
+                dio_v, dio_st, dio_w = None, avg_inv_st, avg_inv_w
+            else:
+                q, st, w = safe_divide(avg_inv, vals["cogs"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="avg_inventory", denom_name="cogs")
+                dio_v, dio_st, dio_w = (q * 365.0 if q is not None else None), st, w
+            emit("DIO", dio_v, "days", dio_st, dio_w)
+
+            # DPO (proxy)
+            if cogs_bad or cogs_neg:
+                dpo_v, dpo_st, dpo_w = None, STATUS_INVALID_INPUT, cogs_bad or f"cogs âm bất thường ({vals['cogs']:g})"
+            elif avg_pay_st != STATUS_OK:
+                dpo_v, dpo_st, dpo_w = None, avg_pay_st, avg_pay_w
+            else:
+                q, st, w = safe_divide(avg_pay, vals["cogs"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="avg_payables", denom_name="cogs")
+                dpo_v, dpo_st, dpo_w = (q * 365.0 if q is not None else None), st, w
+            emit("DPO", dpo_v, "days", dpo_st, dpo_w)
+
+            # CCC = DSO + DIO - DPO (truyền đúng trạng thái lỗi gốc)
+            def _combine_ccc(
+                dso_tup: Tuple[Optional[float], str, Optional[str]],
+                dio_tup: Tuple[Optional[float], str, Optional[str]],
+                dpo_tup: Tuple[Optional[float], str, Optional[str]],
+            ) -> Tuple[Optional[float], str, Optional[str]]:
+                parts = [dso_tup, dio_tup, dpo_tup]
+                if all(st == STATUS_OK for _, st, _ in parts):
+                    return float(dso_tup[0]) + float(dio_tup[0]) - float(dpo_tup[0]), STATUS_OK, None
+                priority = [
+                    STATUS_NOT_APPLICABLE,
+                    STATUS_INVALID_INPUT,
+                    STATUS_NOT_COMPARABLE,
+                    STATUS_INVALID_DENOM,
+                    STATUS_ZERO_DENOM,
+                    STATUS_MISSING,
+                ]
+                for p_st in priority:
+                    for _, st, w in parts:
+                        if st == p_st:
+                            return None, p_st, w
+                return None, STATUS_MISSING, "Không đủ thành phần tính CCC"
+
+            ccc_v, ccc_st, ccc_w = _combine_ccc((dso_v, dso_st, dso_w), (dio_v, dio_st, dio_w), (dpo_v, dpo_st, dpo_w))
+            emit("CCC", ccc_v, "days", ccc_st, ccc_w)
+
+            # Hệ bán chịu / mua chịu (_CREDIT — tuyệt đối không trộn với proxy)
+            cs_bad = _check_any_invalid_input(errs, ("credit_sales",))
+            cs_neg = (vals["credit_sales"] is not None and vals["credit_sales"] < 0)
+            pur_bad = _check_any_invalid_input(errs, ("purchases",))
+            pur_neg = (vals["purchases"] is not None and vals["purchases"] < 0)
+
+            # receivables_turnover_credit & DSO_CREDIT
+            if cs_bad or cs_neg:
+                rtc_v, rtc_st, rtc_w = None, STATUS_INVALID_INPUT, cs_bad or f"credit_sales âm bất thường ({vals['credit_sales']:g})"
+                dsoc_v, dsoc_st, dsoc_w = None, STATUS_INVALID_INPUT, rtc_w
+            elif avg_rec_st != STATUS_OK:
+                rtc_v, rtc_st, rtc_w = None, avg_rec_st, avg_rec_w
+                dsoc_v, dsoc_st, dsoc_w = None, avg_rec_st, avg_rec_w
+            else:
+                rtc_v, rtc_st, rtc_w = safe_divide(vals["credit_sales"], avg_rec, require_positive_denom=True,
+                                                   allow_negative_num=False, num_name="credit_sales", denom_name="avg_receivables")
+                q, dsoc_st, dsoc_w = safe_divide(avg_rec, vals["credit_sales"], require_positive_denom=True,
+                                                 allow_negative_num=False, num_name="avg_receivables", denom_name="credit_sales")
+                dsoc_v = q * 365.0 if q is not None else None
+            emit("receivables_turnover_credit", rtc_v, "times", rtc_st, rtc_w)
+            emit("DSO_CREDIT", dsoc_v, "days", dsoc_st, dsoc_w)
+
+            # payables_turnover_credit & DPO_CREDIT
+            if pur_bad or pur_neg:
+                ptc_v, ptc_st, ptc_w = None, STATUS_INVALID_INPUT, pur_bad or f"purchases âm bất thường ({vals['purchases']:g})"
+                dpoc_v, dpoc_st, dpoc_w = None, STATUS_INVALID_INPUT, ptc_w
+            elif avg_pay_st != STATUS_OK:
+                ptc_v, ptc_st, ptc_w = None, avg_pay_st, avg_pay_w
+                dpoc_v, dpoc_st, dpoc_w = None, avg_pay_st, avg_pay_w
+            else:
+                ptc_v, ptc_st, ptc_w = safe_divide(vals["purchases"], avg_pay, require_positive_denom=True,
+                                                   allow_negative_num=False, num_name="purchases", denom_name="avg_payables")
+                q, dpoc_st, dpoc_w = safe_divide(avg_pay, vals["purchases"], require_positive_denom=True,
+                                                 allow_negative_num=False, num_name="avg_payables", denom_name="purchases")
+                dpoc_v = q * 365.0 if q is not None else None
+            emit("payables_turnover_credit", ptc_v, "times", ptc_st, ptc_w)
+            emit("DPO_CREDIT", dpoc_v, "days", dpoc_st, dpoc_w)
+
+            # CCC_CREDIT
+            cccc_v, cccc_st, cccc_w = _combine_ccc((dsoc_v, dsoc_st, dsoc_w), (dio_v, dio_st, dio_w), (dpoc_v, dpoc_st, dpoc_w))
+            emit("CCC_CREDIT", cccc_v, "days", cccc_st, cccc_w)
+
+            # -----------------------------------------------------------------
+            # NHÓM 9: CHỈ TIÊU THỊ TRƯỜNG (4 mã — Lỗi 4: kiểm tra ngày giá, tiền tệ, đơn vị)
+            # -----------------------------------------------------------------
+            price_date_st, price_date_w = _check_market_price_date(row, year, require_price_date=require_price_date)
+            stock_curr = currency
+            if "stock_price_currency" in row.index and not is_blank(row.get("stock_price_currency")):
+                stock_curr = str(row.get("stock_price_currency")).strip().upper()
+            eps_unit_label = f"{stock_curr or 'VND'}/share"
+
+            # EPS
+            if errs.get("eps") == STATUS_INVALID_INPUT:
+                emit("EPS", None, eps_unit_label, STATUS_INVALID_INPUT, "eps không hợp lệ")
+            elif vals["eps"] is None:
+                emit("EPS", None, eps_unit_label, STATUS_MISSING, "Thiếu dữ liệu eps")
+            elif not currency:
+                emit("EPS", None, "currency/share", STATUS_MISSING, "Thiếu currency để xác minh đơn vị EPS")
+            else:
+                emit("EPS", vals["eps"], eps_unit_label, STATUS_OK, None)
+
+            # market_cap = stock_price * shares_outstanding (hoặc lấy trực tiếp market_cap đã quy VND)
+            mcap_vnd: Optional[float] = None
+            mcap_st = STATUS_OK
+            mcap_w: Optional[str] = None
+            money_scale, scale_err = get_row_money_scale_to_vnd(row, money_unit_to_vnd)
+            if unit_block_status is not None:
+                money_scale, scale_err = None, unit_block_status
+
+            if errs.get("stock_price") == STATUS_INVALID_INPUT or errs.get("shares_outstanding") == STATUS_INVALID_INPUT:
+                mcap_st, mcap_w = STATUS_INVALID_INPUT, "stock_price hoặc shares_outstanding không hợp lệ"
+            elif (vals["stock_price"] is not None and vals["stock_price"] <= 0) or (
+                vals["shares_outstanding"] is not None and vals["shares_outstanding"] <= 0
+            ):
+                mcap_st, mcap_w = STATUS_INVALID_INPUT, "stock_price và shares_outstanding phải > 0"
+            elif vals["stock_price"] is not None and vals["shares_outstanding"] is not None:
+                if price_date_st is not None:
+                    mcap_st, mcap_w = price_date_st, price_date_w
+                elif not stock_curr:
+                    mcap_st, mcap_w = STATUS_MISSING, "Thiếu currency cho stock_price"
+                elif stock_curr != "VND":
+                    fx_p, fx_p_err = resolve_fx_rate_to_vnd(row, stock_curr, year, fx_rates_to_vnd)
+                    if fx_p_err == "invalid":
+                        mcap_st, mcap_w = STATUS_INVALID_INPUT, f"Tỷ giá {stock_curr}->VND không hợp lệ"
+                    elif fx_p is None:
+                        raw_mc = float(vals["stock_price"]) * float(vals["shares_outstanding"])
+                        mcap_st, mcap_w = (
+                            STATUS_NOT_COMPARABLE,
+                            f"market_cap gốc = {raw_mc:,.2f} {stock_curr}, thiếu tỷ giá xác minh sang VND",
+                        )
+                    else:
+                        mcap_vnd = float(vals["stock_price"]) * float(vals["shares_outstanding"]) * fx_p
+                        mcap_w = join_warnings(price_date_w, f"Đã quy đổi market_cap từ {stock_curr} sang VND theo tỷ giá {fx_p:,.2f}")
+                else:
+                    mcap_vnd = float(vals["stock_price"]) * float(vals["shares_outstanding"])
+                    mcap_w = price_date_w
+            elif vals["market_cap"] is not None:
+                if errs.get("market_cap") == STATUS_INVALID_INPUT or vals["market_cap"] <= 0:
+                    mcap_st, mcap_w = STATUS_INVALID_INPUT, "market_cap không hợp lệ hoặc <= 0"
+                elif price_date_st is not None:
+                    mcap_st, mcap_w = price_date_st, price_date_w
+                elif scale_err is not None or money_scale is None:
+                    mcap_st, mcap_w = scale_err or STATUS_MISSING, "Thiếu/sai đơn vị (unit) cho market_cap"
+                elif not currency:
+                    mcap_st, mcap_w = STATUS_MISSING, "Thiếu currency cho market_cap"
+                elif currency != "VND":
+                    fx_r, fx_e = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
+                    if fx_e == "invalid":
+                        mcap_st, mcap_w = STATUS_INVALID_INPUT, f"Tỷ giá {currency}->VND không hợp lệ"
+                    elif fx_r is None:
+                        mcap_st, mcap_w = STATUS_NOT_COMPARABLE, f"market_cap bằng {currency} thiếu tỷ giá xác minh sang VND"
+                    else:
+                        mcap_vnd = float(vals["market_cap"]) * money_scale * fx_r
+                        mcap_w = price_date_w
+                else:
+                    mcap_vnd = float(vals["market_cap"]) * money_scale
+                    mcap_w = price_date_w
+            else:
+                mcap_st, mcap_w = STATUS_MISSING, "Thiếu stock_price hoặc shares_outstanding để tính market_cap"
+            emit("market_cap", mcap_vnd, "VND", mcap_st, mcap_w)
+
+            # PE = stock_price / eps
+            if errs.get("stock_price") == STATUS_INVALID_INPUT or errs.get("eps") == STATUS_INVALID_INPUT:
+                emit("PE", None, "times", STATUS_INVALID_INPUT, "stock_price hoặc eps không hợp lệ")
+            elif vals["stock_price"] is not None and vals["stock_price"] <= 0:
+                emit("PE", None, "times", STATUS_INVALID_INPUT, f"stock_price phải > 0 ({vals['stock_price']:g})")
+            elif vals["stock_price"] is None or vals["eps"] is None:
+                emit("PE", None, "times", STATUS_MISSING, "Thiếu stock_price hoặc eps")
+            elif vals["eps"] == 0:
+                emit("PE", None, "times", STATUS_ZERO_DENOM, "eps bằng 0")
+            elif vals["eps"] < 0:
+                emit("PE", None, "times", STATUS_INVALID_DENOM, f"eps âm ({vals['eps']:g}), P/E không có ý nghĩa")
+            elif price_date_st is not None:
+                emit("PE", None, "times", price_date_st, price_date_w)
+            elif stock_curr and currency and stock_curr != currency:
+                fx_pe, fx_pe_err = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
+                if fx_pe_err == "invalid":
+                    emit("PE", None, "times", STATUS_INVALID_INPUT, f"Tỷ giá {currency}->VND không hợp lệ")
+                elif fx_pe is None:
+                    emit("PE", None, "times", STATUS_NOT_COMPARABLE,
+                         f"Khác đồng tiền giữa stock_price ({stock_curr}) và eps ({currency}), thiếu tỷ giá xác minh")
+                else:
+                    emit("PE", float(vals["stock_price"]) / (float(vals["eps"]) * fx_pe), "times", STATUS_OK,
+                         join_warnings(price_date_w, f"Đã quy đổi EPS từ {currency} sang {stock_curr}"))
+            else:
+                emit("PE", float(vals["stock_price"]) / float(vals["eps"]), "times", STATUS_OK, price_date_w)
+
+            # PB = market_cap_vnd / equity_for_pb_vnd (ưu tiên equity_parent_end trên BCTC hợp nhất)
+            use_parent_eq = (scope != "separate") and (vals["equity_parent_end"] is not None or errs.get("equity_parent_end") == STATUS_INVALID_INPUT)
+            pb_eq_key = "equity_parent_end" if use_parent_eq else "equity_end"
+            pb_eq_val = vals[pb_eq_key]
+            pb_eq_err = errs.get(pb_eq_key)
+            pb_note = None if (use_parent_eq or scope == "separate") else "Dùng equity_end thay cho equity_parent_end do thiếu VCSH cổ đông công ty mẹ"
+
+            if mcap_st != STATUS_OK:
+                emit("PB", None, "times", mcap_st, mcap_w)
+            elif pb_eq_err == STATUS_INVALID_INPUT:
+                emit("PB", None, "times", STATUS_INVALID_INPUT, f"{pb_eq_key} không hợp lệ")
+            elif pb_eq_val is None:
+                emit("PB", None, "times", STATUS_MISSING, f"Thiếu {pb_eq_key} để tính PB")
+            elif pb_eq_val == 0:
+                emit("PB", None, "times", STATUS_ZERO_DENOM, f"{pb_eq_key} bằng 0")
+            elif pb_eq_val < 0:
+                emit("PB", None, "times", STATUS_INVALID_DENOM, f"{pb_eq_key} âm ({pb_eq_val:g}), P/B không có ý nghĩa")
+            elif scale_err is not None or money_scale is None:
+                emit("PB", None, "times", scale_err or STATUS_MISSING, "Thiếu/sai đơn vị (unit) của VCSH khi quy đổi về VND tính P/B")
+            elif not currency:
+                emit("PB", None, "times", STATUS_MISSING, "Thiếu currency của BCTC khi quy đổi VCSH về VND tính P/B")
+            else:
+                fx_eq, fx_eq_err = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
+                if currency != "VND":
+                    if fx_eq_err == "invalid":
+                        emit("PB", None, "times", STATUS_INVALID_INPUT, f"Tỷ giá {currency}->VND không hợp lệ")
+                    elif fx_eq is None:
+                        emit("PB", None, "times", STATUS_NOT_COMPARABLE,
+                             f"VCSH bằng {currency} thiếu tỷ giá xác minh quy đổi về VND khi tính P/B")
+                    else:
+                        eq_vnd = float(pb_eq_val) * money_scale * fx_eq
+                        emit("PB", float(mcap_vnd) / eq_vnd, "times", STATUS_OK,
+                             join_warnings(mcap_w, pb_note, f"Đã quy đổi {pb_eq_key} từ {currency} sang VND"))
+                else:
+                    eq_vnd = float(pb_eq_val) * money_scale
+                    emit("PB", float(mcap_vnd) / eq_vnd, "times", STATUS_OK, join_warnings(mcap_w, pb_note))
+
+            # -----------------------------------------------------------------
+            # NHÓM 11 (PHẦN CHUNG TRÊN FINANCIALS): fixed_asset_intensity (1 mã)
+            # -----------------------------------------------------------------
+            st_chk, w_chk = _check_non_negative_inputs(vals, errs, ("net_ppe_end", "assets_end"))
+            if st_chk is not None:
+                emit("fixed_asset_intensity", None, "ratio", st_chk, w_chk)
+            else:
+                v, st, w = safe_divide(vals["net_ppe_end"], vals["assets_end"], require_positive_denom=True,
+                                       allow_negative_num=False, num_name="net_ppe_end", denom_name="assets_end")
+                emit("fixed_asset_intensity", v, "ratio", st, w)
+
+    # Nhóm 11 (8 mã đặc thù phân khúc trên Transport_Operations)
+    if to_df is not None and not to_df.empty:
+        rows_out.extend(
             calculate_transport_ratios(
-                transport_df,
+                to_df,
+                vctx=vctx,
                 apply_unit_multiplier=apply_unit_multiplier,
                 money_unit_to_vnd=money_unit_to_vnd,
-                include_segment_in_metric=include_segment_in_metric,
                 target_years=target_years,
+                include_segment_in_metric=include_segment_in_metric,
+                fx_rates_to_vnd=fx_rates_to_vnd,
             )
         )
 
-    non_empty = [p for p in parts if not p.empty]
-    if not non_empty:
-        return pd.DataFrame(columns=RATIO_RESULTS_COLUMNS)
-
-    result = pd.concat(non_empty, ignore_index=True)
-    return result[RATIO_RESULTS_COLUMNS]
+    return pd.DataFrame(rows_out, columns=RATIO_RESULTS_COLUMNS)
