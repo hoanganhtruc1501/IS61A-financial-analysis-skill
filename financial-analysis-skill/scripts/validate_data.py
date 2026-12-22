@@ -492,6 +492,7 @@ def validate_workbook(
     df_fin["_unit_normalized"] = False
     df_fin["_non_comparable"] = False
     df_fin["_period_months"] = None
+    df_fin["_period_days"] = None
     seen_fin_keys: Set[Tuple[str, int]] = set()
     scopes_by_company: Dict[str, Set[str]] = {}
     currencies_by_company: Dict[str, Set[str]] = {}
@@ -611,16 +612,51 @@ def validate_workbook(
 
         if pd.notna(start_ts) and pd.notna(end_ts):
             if end_ts < start_ts:
-                _add_issue(issues, "WARNING", "INVALID_PERIOD_RANGE", "Financials", row_key, "period_start+period_end", "period_end < period_start.", "time_series_comparability", non_comparable=True)
+                _add_issue(
+                    issues, "WARNING", "INVALID_PERIOD_RANGE", "Financials", row_key,
+                    "period_start+period_end", "period_end < period_start.",
+                    "time_series_comparability", non_comparable=True,
+                )
                 row_non_comp = True
             else:
                 months_len = (end_ts.year - start_ts.year) * 12 + (end_ts.month - start_ts.month) + 1
+                days_span = (end_ts - start_ts).days + 1
+                expected_end_month = ((start_ts.month + 11 - 1) % 12) + 1
+                is_month_aligned = (
+                    months_len == 12
+                    and start_ts.day == 1
+                    and end_ts.month == expected_end_month
+                    and end_ts == (end_ts + pd.offsets.MonthEnd(0))
+                )
+                is_day_span_ok = 360 <= days_span <= 370
+
                 df_fin.at[idx, "_period_months"] = months_len
-                if not (11 <= months_len <= 13):
+                df_fin.at[idx, "_period_days"] = days_span
+
+                if months_len != 12:
                     _add_issue(
-                        issues, "WARNING", "NON_ANNUAL_PERIOD_LENGTH", "Financials", row_key, "period_start+period_end",
-                        f"Độ dài kỳ báo cáo là {months_len} tháng (khác chuẩn 12 tháng; không so sánh trực tiếp với kỳ 12 tháng).",
+                        issues, "WARNING", "NON_ANNUAL_PERIOD_LENGTH", "Financials", row_key,
+                        "period_start+period_end",
+                        f"Độ dài kỳ báo cáo là {months_len} tháng (không phải 12 tháng chuẩn); không so sánh trực tiếp với kỳ năm.",
                         affected_metrics="annual_ratios,benchmark",
+                        non_comparable=True,
+                    )
+                    row_non_comp = True
+                elif not (is_month_aligned and is_day_span_ok):
+                    _add_issue(
+                        issues, "WARNING", "PERIOD_BOUNDARY_MISMATCH", "Financials", row_key,
+                        "period_start+period_end",
+                        f"Ngày đầu/cuối kỳ ({start_ts.strftime('%Y-%m-%d')} → {end_ts.strftime('%Y-%m-%d')}, {days_span} ngày) chưa khớp chuẩn kỳ 12 tháng.",
+                        affected_metrics="annual_ratios,benchmark",
+                        non_comparable=True,
+                    )
+                    row_non_comp = True
+                elif yr_val is not None and end_ts.year != yr_val:
+                    _add_issue(
+                        issues, "WARNING", "FISCAL_YEAR_CROSS_BOUNDARY", "Financials", row_key,
+                        "period_end",
+                        f"Kỳ 12 tháng kết thúc ở {end_ts.strftime('%Y-%m-%d')} khác năm khai báo year={yr_val} (cần kiểm tra niên độ).",
+                        affected_metrics="time_series_comparability,benchmark",
                         non_comparable=True,
                     )
                     row_non_comp = True
