@@ -224,7 +224,12 @@ def analyze_dupont(
                     status=em_st,
                     warning=join_warnings(em_w, vctx.metric_warnings("Financials", row_key, "EM", cid)),
                     source=build_traceable_source(
-                        src, scope=scope, method="dupont_avg_balance", proxy="none", benchmark_eligible=em_elig
+                        src,
+                        scope=scope,
+                        method="dupont_avg_balance",
+                        proxy="none",
+                        benchmark_eligible=em_elig,
+                        metric="EM",
                     ),
                 )
             )
@@ -263,7 +268,7 @@ def analyze_dupont(
                         roe_dp_st = STATUS_NOT_COMPARABLE
                         roe_dp_w = (
                             f"ROE_DUPONT ({roe_dp_raw:.10f}) không khớp ROE trực tiếp ({float(roe_direct_val):.10f}), "
-                            f"sai lệch={recon_diff:.3e} > {DUPONT_RECON_ABS_TOL:.0e}; đã chặn khỏi benchmark"
+                            f"sai lệch={recon_diff:.3e} > {DUPONT_RECON_ABS_TOL:.0e}; đã chặn khỏi benchmark (not_comparable)"
                         )
                 else:
                     recon_ok = False
@@ -307,7 +312,12 @@ def analyze_dupont(
                     status=roe_dp_st,
                     warning=join_warnings(roe_dp_w, vctx.metric_warnings("Financials", row_key, "ROE_DUPONT", cid)),
                     source=build_traceable_source(
-                        src, scope=scope, method="dupont_3f", proxy="none", benchmark_eligible=dp_elig
+                        src,
+                        scope=scope,
+                        method="dupont_3f",
+                        proxy="none",
+                        benchmark_eligible=dp_elig,
+                        metric="ROE_DUPONT",
                     ),
                 )
             )
