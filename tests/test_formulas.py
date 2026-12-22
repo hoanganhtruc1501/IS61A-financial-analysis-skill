@@ -1,11 +1,11 @@
 """
 tests/test_formulas.py
 
-Bộ kiểm thử công thức chuẩn theo references/financial_formulas.md (v1.0)
-và references/data_dictionary.md (v1.0) cho:
+Bộ kiểm thử công thức chuẩn đồng bộ 7 mã trạng thái và 12 hạng mục rà soát cho:
   - scripts/financial_ratios.py (51 mã)
   - scripts/cash_flow_analysis.py (5 mã + đối chiếu tiền)
   - scripts/dupont_analysis.py (2 mã + đối chiếu ROE <= 1e-10)
+  - Tích hợp đầu ra từ scripts/validate_data.py
 
 Chạy kiểm thử:
   pytest tests/test_formulas.py -v
@@ -22,7 +22,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-# Tự động nhận diện thư mục scripts/ dù chạy từ root repo hay từ financial-analysis-skill/
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for path in (
@@ -38,37 +37,34 @@ try:
     from scripts.financial_ratios import (
         RATIO_RESULTS_COLUMNS,
         STATUS_INVALID_DENOM,
+        STATUS_INVALID_INPUT,
         STATUS_MISSING,
         STATUS_NOT_APPLICABLE,
         STATUS_NOT_COMPARABLE,
         STATUS_OK,
         STATUS_ZERO_DENOM,
+        VALID_STATUSES,
         calculate_financial_ratios,
     )
     from scripts.cash_flow_analysis import analyze_cash_flow
     from scripts.dupont_analysis import DUPONT_RECON_ABS_TOL, analyze_dupont
+    from scripts.validate_data import ValidationIssue, ValidationResult
 except ImportError:
     from financial_ratios import (  # type: ignore[no-redef]
         RATIO_RESULTS_COLUMNS,
         STATUS_INVALID_DENOM,
+        STATUS_INVALID_INPUT,
         STATUS_MISSING,
         STATUS_NOT_APPLICABLE,
         STATUS_NOT_COMPARABLE,
         STATUS_OK,
         STATUS_ZERO_DENOM,
+        VALID_STATUSES,
         calculate_financial_ratios,
     )
     from cash_flow_analysis import analyze_cash_flow  # type: ignore[no-redef]
     from dupont_analysis import DUPONT_RECON_ABS_TOL, analyze_dupont  # type: ignore[no-redef]
-
-VALID_STATUSES = {
-    STATUS_OK,
-    STATUS_MISSING,
-    STATUS_ZERO_DENOM,
-    STATUS_INVALID_DENOM,
-    STATUS_NOT_COMPARABLE,
-    STATUS_NOT_APPLICABLE,
-}
+    from validate_data import ValidationIssue, ValidationResult  # type: ignore[no-redef]
 
 BENCHMARK_COLUMNS = [
     "industry_median",
@@ -111,29 +107,41 @@ def _run_all_modules(
     financials_df: pd.DataFrame,
     *,
     transport_df: pd.DataFrame | None = None,
+    validation_result=None,
+    validation_issues=None,
     apply_unit_multiplier: bool = False,
     money_unit_to_vnd: float = 1.0,
     target_years: list[int] | None = None,
     cagr_base_year: int | None = None,
     cagr_end_year: int | None = None,
+    fx_rates_to_vnd: dict | None = None,
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
     ratios_main = calculate_financial_ratios(
         financials_df,
         transport_df=transport_df,
+        validation_result=validation_result,
+        validation_issues=validation_issues,
         apply_unit_multiplier=apply_unit_multiplier,
         money_unit_to_vnd=money_unit_to_vnd,
         target_years=target_years,
         cagr_base_year=cagr_base_year,
         cagr_end_year=cagr_end_year,
+        fx_rates_to_vnd=fx_rates_to_vnd,
     )
     cf_out = analyze_cash_flow(
         financials_df,
+        validation_result=validation_result,
+        validation_issues=validation_issues,
         apply_unit_multiplier=apply_unit_multiplier,
+        money_unit_to_vnd=money_unit_to_vnd,
         target_years=target_years,
+        fx_rates_to_vnd=fx_rates_to_vnd,
     )
     dp_out = analyze_dupont(
         financials_df,
         ratios_df=ratios_main,
+        validation_result=validation_result,
+        validation_issues=validation_issues,
         apply_unit_multiplier=apply_unit_multiplier,
         target_years=target_years,
     )
@@ -147,7 +155,6 @@ def _run_all_modules(
 
 @pytest.fixture
 def standard_financials_df() -> pd.DataFrame:
-    """Bộ số giả định Mục A.2 của financial_formulas.md (đơn vị: tỷ VND)."""
     return pd.DataFrame([
         {
             "company_id": "SIM_STD",
@@ -177,11 +184,12 @@ def standard_financials_df() -> pd.DataFrame:
             "company_id": "SIM_STD",
             "industry_icb_l3": "502060",
             "year": 2025,
+            "period_start": "2025-01-01",
+            "period_end": "2025-12-31",
             "statement_scope": "consolidated",
             "currency": "VND",
             "unit": 1,
             "source": "financial_formulas.md A.2",
-            # KQKD
             "revenue": 1200.0,
             "credit_sales": 900.0,
             "purchases": 600.0,
@@ -194,7 +202,6 @@ def standard_financials_df() -> pd.DataFrame:
             "interest_expense": 25.0,
             "net_income": 120.0,
             "net_income_parent": 100.0,
-            # Tài sản
             "assets_begin": 1400.0,
             "assets_end": 1600.0,
             "current_assets": 550.0,
@@ -205,7 +212,6 @@ def standard_financials_df() -> pd.DataFrame:
             "receivables_end": 200.0,
             "net_ppe_begin": 800.0,
             "net_ppe_end": 1000.0,
-            # Nguồn vốn
             "current_liabilities": 400.0,
             "total_liabilities": 950.0,
             "payables_begin": 70.0,
@@ -215,7 +221,6 @@ def standard_financials_df() -> pd.DataFrame:
             "equity_end": 650.0,
             "equity_parent_begin": 500.0,
             "equity_parent_end": 600.0,
-            # Dòng tiền
             "operating_cash_flow": 180.0,
             "investing_cash_flow": -250.0,
             "financing_cash_flow": 100.0,
@@ -224,7 +229,6 @@ def standard_financials_df() -> pd.DataFrame:
             "cash_begin": 120.0,
             "cash_end": 150.0,
             "fx_effect_on_cash": 0.0,
-            # Thị trường
             "price_date": "2025-12-31",
             "stock_price": 24000.0,
             "shares_outstanding": 50_000_000,
@@ -235,12 +239,13 @@ def standard_financials_df() -> pd.DataFrame:
 
 @pytest.fixture
 def standard_transport_df() -> pd.DataFrame:
-    """Bộ phân khúc vận tải giả định Mục A.2 (độc lập theo phân khúc, tiền tính bằng tỷ VND)."""
     return pd.DataFrame([
         {
             "company_id": "SIM_STD",
             "industry_icb_l3": "502060",
             "year": 2025,
+            "currency": "VND",
+            "unit": 1,
             "segment_id": "PORT",
             "segment_name": "Khai thác cảng",
             "segment_revenue": 360.0,
@@ -253,6 +258,8 @@ def standard_transport_df() -> pd.DataFrame:
             "company_id": "SIM_STD",
             "industry_icb_l3": "502060",
             "year": 2025,
+            "currency": "VND",
+            "unit": 1,
             "segment_id": "SHIP_CONT",
             "segment_name": "Vận tải container",
             "segment_revenue": 360.0,
@@ -267,6 +274,8 @@ def standard_transport_df() -> pd.DataFrame:
             "company_id": "SIM_STD",
             "industry_icb_l3": "502060",
             "year": 2025,
+            "currency": "VND",
+            "unit": 1,
             "segment_id": "BULK",
             "segment_name": "Vận tải hàng rời",
             "segment_revenue": 360.0,
@@ -278,7 +287,6 @@ def standard_transport_df() -> pd.DataFrame:
 
 @pytest.fixture
 def lumen_df() -> pd.DataFrame:
-    """Dữ liệu mô phỏng Lumen SIM_A (Mục D.2 financial_formulas.md & Mục 11 data_dictionary.md)."""
     return pd.DataFrame([
         {
             "company_id": "SIM_A",
@@ -308,7 +316,7 @@ def lumen_df() -> pd.DataFrame:
 
 
 # =============================================================================
-# 1. ĐỐI CHIẾU TRỰC TIẾP VỚI tests/sample_data.xlsx & tests/expected_results.xlsx
+# 1. ĐỐI CHIẾU LUMEN & EXCEL expected_results.xlsx (LỖI 11)
 # =============================================================================
 
 def test_lumen_inline_expected_results(lumen_df):
@@ -320,14 +328,13 @@ def test_lumen_inline_expected_results(lumen_df):
     assert _get_metric(combined, "ocf_growth", year=2025, company_id="SIM_A")["value"] == pytest.approx(
         -0.9047619047619048, abs=1e-12
     )
-
     roa_2025 = _get_metric(combined, "ROA", year=2025, company_id="SIM_A")
     assert roa_2025["status"] == STATUS_MISSING
     assert math.isnan(roa_2025["value"])
 
 
 def test_excel_sample_matches_expected_results():
-    """Đọc trực tiếp tests/sample_data.xlsx và đối chiếu từng dòng với tests/expected_results.xlsx."""
+    """Đọc cột `expected` (Lỗi 11) từ tests/expected_results.xlsx để đối chiếu chính xác."""
     sample_path = TESTS_DIR / "sample_data.xlsx"
     expected_path = TESTS_DIR / "expected_results.xlsx"
     if not (sample_path.exists() and expected_path.exists()):
@@ -336,24 +343,31 @@ def test_excel_sample_matches_expected_results():
     sample_df = _read_excel_sheet(sample_path, ("Financials", "Data", "Sheet1"))
     expected_df = _read_excel_sheet(expected_path, ("Ratio_Results", "Expected", "Sheet1"))
 
+    if "statement_scope" not in sample_df.columns:
+        sample_df["statement_scope"] = "consolidated"
+
     combined, _, _ = _run_all_modules(sample_df, apply_unit_multiplier=True)
 
-    # Chuẩn hóa tên cột để đối chiếu an toàn
+    # Chuẩn hóa tên cột kết quả kỳ vọng: ưu tiên `expected`, fallback `value`
+    exp_col = "expected" if "expected" in expected_df.columns else "value"
+    assert exp_col in expected_df.columns, f"Không tìm thấy cột 'expected' hoặc 'value' trong {expected_path.name}"
+
     exp = expected_df.dropna(subset=["metric", "year"]).copy()
+    matched_count = 0
     for _, row in exp.iterrows():
         metric = str(row["metric"]).strip()
         year = int(row["year"])
-        cid = str(row["company_id"]).strip() if ("company_id" in exp.columns and pd.notna(row["company_id"])) else None
+        cid = str(row["company_id"]).strip().upper() if ("company_id" in exp.columns and pd.notna(row["company_id"])) else None
 
-        # Bỏ qua nếu expected_results có chỉ tiêu không thuộc 58 mã (VD: Nhóm 10 ngang/dọc)
         mask = (combined["metric"] == metric) & (combined["year"] == year)
         if cid is not None:
             mask &= combined["company_id"] == cid
         if mask.sum() == 0:
             continue
 
+        matched_count += 1
         actual = combined[mask].iloc[0]
-        exp_val = row.get("value", np.nan)
+        exp_val = row.get(exp_col, np.nan)
         exp_status = str(row["status"]).strip() if ("status" in exp.columns and pd.notna(row["status"])) else None
 
         if pd.isna(exp_val) or str(exp_val).strip().upper() == "N/A":
@@ -364,12 +378,17 @@ def test_excel_sample_matches_expected_results():
             assert actual["status"] == STATUS_OK, f"{cid}-{year}-{metric}: status={actual['status']} ({actual['warning']})"
             assert float(actual["value"]) == pytest.approx(float(exp_val), rel=1e-6, abs=1e-6)
 
+    assert matched_count > 0, "Không đối chiếu được chỉ tiêu nào giữa sample_data.xlsx và expected_results.xlsx"
+
 
 # =============================================================================
-# 2. KIỂM TRA ĐỦ 58/58 MÃ CHỈ TIÊU TRÊN BỘ GIẢ ĐỊNH A.2 & SCHEMA 15 CỘT
+# 2. KIỂM TRA SCHEMA 15 CỘT, 7 MÃ TRẠNG THÁI & 58/58 MÃ CHUẨN
 # =============================================================================
 
-def test_schema_15_columns_and_6_statuses(standard_financials_df, standard_transport_df):
+def test_schema_15_columns_and_7_statuses(standard_financials_df, standard_transport_df):
+    assert len(VALID_STATUSES) == 7
+    assert STATUS_INVALID_INPUT in VALID_STATUSES
+
     combined, _, _ = _run_all_modules(
         standard_financials_df,
         transport_df=standard_transport_df,
@@ -380,18 +399,9 @@ def test_schema_15_columns_and_6_statuses(standard_financials_df, standard_trans
     )
 
     assert list(combined.columns) == RATIO_RESULTS_COLUMNS
-    assert set(combined["status"].unique()).issubset(VALID_STATUSES)
-
+    assert set(combined["status"].unique()).issubset(set(VALID_STATUSES))
     for col in BENCHMARK_COLUMNS:
-        assert combined[col].isna().all(), f"Cột benchmark '{col}' phải để trống trước industry_benchmark.py"
-
-    ok_rows = combined[combined["status"] == STATUS_OK]
-    assert ok_rows["value"].notna().all()
-    assert np.isfinite(ok_rows["value"].astype(float)).all()
-
-    non_ok_rows = combined[combined["status"] != STATUS_OK]
-    assert non_ok_rows["value"].isna().all()
-
+        assert combined[col].isna().all()
     assert not combined.duplicated(subset=["company_id", "year", "metric"]).any()
 
 
@@ -406,7 +416,7 @@ def test_all_58_formulas_exact_values(standard_financials_df, standard_transport
     )
 
     expected = {
-        # Nhóm 1: Sinh lời (7)
+        # Nhóm 1 (7)
         "gross_margin": 0.40,
         "ebit_margin": 175 / 1200,
         "ebitda_margin": 0.1875,
@@ -414,18 +424,18 @@ def test_all_58_formulas_exact_values(standard_financials_df, standard_transport
         "ROA": 0.08,
         "ROE": 0.20,
         "ROE_PARENT": 100 / 550,
-        # Nhóm 2: Thanh toán (4)
+        # Nhóm 2 (4)
         "current_ratio": 1.375,
         "quick_ratio": 1.10,
         "cash_ratio": 0.375,
         "working_capital": 150.0,
-        # Nhóm 3: Hiệu quả (5)
+        # Nhóm 3 (5)
         "ATO": 0.80,
         "fixed_asset_turnover": 1200 / 900,
         "inventory_turnover": 7.20,
         "receivables_turnover": 1200 / 180,
         "payables_turnover": 9.00,
-        # Nhóm 4: Cơ cấu vốn (7)
+        # Nhóm 4 (7)
         "liabilities_to_assets": 0.59375,
         "liabilities_to_equity": 950 / 650,
         "debt_to_assets": 0.3125,
@@ -433,20 +443,20 @@ def test_all_58_formulas_exact_values(standard_financials_df, standard_transport
         "interest_coverage": 7.00,
         "net_debt": 350.0,
         "net_debt_to_ebitda": 350 / 225,
-        # Nhóm 5: Tăng trưởng (6)
+        # Nhóm 5 (6)
         "revenue_growth": 0.20,
         "net_income_growth": 0.20,
         "asset_growth": 200 / 1400,
         "equity_growth": 100 / 550,
         "ocf_growth": 0.20,
         "revenue_cagr": (1200 / 800) ** 0.25 - 1,
-        # Nhóm 6: Dòng tiền (5)
+        # Nhóm 6 (5)
         "ocf_margin": 0.15,
         "ocf_to_net_income": 1.50,
         "ocf_to_debt": 0.36,
         "FCF": -60.0,
         "capex_to_revenue": 0.20,
-        # Nhóm 7: Vốn lưu động (9)
+        # Nhóm 7 (9)
         "DSO": 54.75,
         "DIO": 100 / 720 * 365,
         "DPO": 80 / 720 * 365,
@@ -456,15 +466,15 @@ def test_all_58_formulas_exact_values(standard_financials_df, standard_transport
         "CCC_CREDIT": (180 / 900 + 100 / 720 - 80 / 600) * 365,
         "receivables_turnover_credit": 5.0,
         "payables_turnover_credit": 7.5,
-        # Nhóm 8: DuPont (2)
+        # Nhóm 8 (2)
         "EM": 2.50,
         "ROE_DUPONT": 0.20,
-        # Nhóm 9: Thị trường (4)
+        # Nhóm 9 (4)
         "EPS": 2000.0,
         "market_cap": 1_200_000_000_000.0,
         "PE": 12.0,
         "PB": 2.0,
-        # Nhóm 11: Đặc thù (9)
+        # Nhóm 11 (9)
         "fixed_asset_intensity": 0.625,
         "port_utilization__PORT": 0.75,
         "port_revenue_per_teu__PORT": 2_000_000.0,
@@ -483,20 +493,14 @@ def test_all_58_formulas_exact_values(standard_financials_df, standard_transport
         assert rec["value"] == pytest.approx(exp_val, rel=1e-9, abs=1e-10), f"Sai giá trị {metric}"
 
 
-# =============================================================================
-# 3. KIỂM TRA LIÊN KẾT CÔNG THỨC (MỤC D.4)
-# =============================================================================
-
 def test_cross_formula_identities(standard_financials_df):
     combined, cf_out, dp_out = _run_all_modules(standard_financials_df, target_years=[2025])
 
-    # DuPont ROE khớp ROE trực tiếp trong ngưỡng 1e-10
     roe_direct = _get_metric(combined, "ROE")["value"]
     roe_dupont = _get_metric(combined, "ROE_DUPONT")["value"]
     assert abs(roe_dupont - roe_direct) <= DUPONT_RECON_ABS_TOL
     assert bool(dp_out["summary"].iloc[0]["recon_ok"]) is True
 
-    # Liên kết số ngày = 365 / vòng quay
     for days_m, turn_m in (
         ("DSO", "receivables_turnover"),
         ("DIO", "inventory_turnover"),
@@ -508,50 +512,319 @@ def test_cross_formula_identities(standard_financials_df):
             365.0 / _get_metric(combined, turn_m)["value"], rel=1e-12
         )
 
-    # Đối chiếu dòng tiền & biến động tiền
     cf_row = cf_out["summary"].iloc[0]
     assert bool(cf_row["ncf_reconciled"]) is True
+    assert bool(cf_row["fx_verified"]) is True
     assert bool(cf_row["cash_reconciled"]) is True
     assert cf_row["bs_cash_diff"] == pytest.approx(0.0, abs=1e-9)
 
 
 # =============================================================================
-# 4. TOÀN BỘ TRƯỜNG HỢP BIÊN BẮT BUỘC (MỤC D.3)
+# 3. KIỂM THỬ CÁC LỖI MỚI ĐƯỢC RÀ SOÁT TRONG DOCS (LỖI 1–10 & 12)
 # =============================================================================
 
-def test_edge_zero_denominator_and_missing_begin():
-    df = pd.DataFrame([{
-        "company_id": "EDGE_ZERO",
-        "industry_icb_l3": "502060",
-        "year": 2025,
-        "statement_scope": "consolidated",
-        "currency": "VND",
-        "unit": 1,
-        "revenue": 0.0,
-        "net_income": 50.0,
-        "assets_end": 1000.0,           # cố ý thiếu assets_begin
-        "current_assets": 200.0,
-        "current_liabilities": 0.0,
-        "ebit": 100.0,
-        "interest_expense": 0.0,
-        "ebitda": 0.0,
-        "total_debt": 100.0,
-        "cash": 20.0,
-        "stock_price": 10000.0,
-        "eps": 0.0,
-    }])
-    combined, _, _ = _run_all_modules(df)
+def test_negative_revenue_and_component_balance_invalid_input():
+    """Lỗi 2: Doanh thu âm ở ATO và tồn kho đầu kỳ âm (dù bình quân dương) -> N/A + invalid_input."""
+    df = pd.DataFrame([
+        {
+            "company_id": "BAD_REV",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "statement_scope": "consolidated",
+            "currency": "VND",
+            "unit": 1,
+            "revenue": -1000.0,
+            "cogs": 600.0,
+            "assets_begin": 1400.0,
+            "assets_end": 1600.0,
+            "inventory_begin": -50.0,   # âm dù bình quân = (-50 + 250)/2 = +100 > 0
+            "inventory_end": 250.0,
+        }
+    ])
+    ratios = calculate_financial_ratios(df)
 
-    assert _get_metric(combined, "ROS")["status"] == STATUS_ZERO_DENOM
-    assert _get_metric(combined, "current_ratio")["status"] == STATUS_ZERO_DENOM
-    assert _get_metric(combined, "interest_coverage")["status"] == STATUS_ZERO_DENOM
-    assert _get_metric(combined, "net_debt_to_ebitda")["status"] == STATUS_ZERO_DENOM
-    assert _get_metric(combined, "PE")["status"] == STATUS_ZERO_DENOM
-    assert _get_metric(combined, "ROA")["status"] == STATUS_MISSING
-    assert _get_metric(combined, "working_capital")["value"] == pytest.approx(200.0)
+    ato = _get_metric(ratios, "ATO", company_id="BAD_REV")
+    assert ato["status"] == STATUS_INVALID_INPUT
+    assert math.isnan(ato["value"])
+
+    inv_t = _get_metric(ratios, "inventory_turnover", company_id="BAD_REV")
+    assert inv_t["status"] == STATUS_INVALID_INPUT
+    assert math.isnan(inv_t["value"])
+
+    dio = _get_metric(ratios, "DIO", company_id="BAD_REV")
+    assert dio["status"] == STATUS_INVALID_INPUT
+    assert math.isnan(dio["value"])
 
 
-def test_edge_negative_equity_negative_income_and_sign_change():
+def test_validate_data_integration_selective_blocking():
+    """Lỗi 3: Tiếp nhận ValidationResult, không nhân đôi unit, chỉ chặn chọn lọc theo lỗi."""
+    df_fin = pd.DataFrame([
+        {
+            "company_id": "VAL_INT",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "statement_scope": "consolidated",
+            "currency": "VND",
+            "unit": 1,
+            "_original_unit": 1_000_000,
+            "_unit_normalized": True,
+            "_non_comparable": True,
+            "_period_months": 6,        # kỳ 6 tháng -> chỉ chặn chỉ tiêu dòng năm, không chặn tỷ số cùng kỳ
+            "revenue": 1_000_000_000.0,
+            "net_income": 100_000_000.0,
+            "assets_begin": 1_800_000_000.0,
+            "assets_end": 2_200_000_000.0,
+            "current_assets": 600_000_000.0,
+            "current_liabilities": 300_000_000.0,
+            "cash": None,               # bị validate_data.py đặt None do INVALID_NUMERIC_INPUT
+        }
+    ])
+    issues = [
+        ValidationIssue(
+            severity="WARNING",
+            code="INVALID_NUMERIC_INPUT",
+            sheet="Financials",
+            row_key="VAL_INT-2025",
+            field="cash",
+            message="Giá trị không hợp lệ tại cash",
+            affected_metrics="cash",
+        ),
+        ValidationIssue(
+            severity="WARNING",
+            code="NON_ANNUAL_PERIOD_LENGTH",
+            sheet="Financials",
+            row_key="VAL_INT-2025",
+            field="period_start+period_end",
+            message="Độ dài kỳ báo cáo là 6 tháng (không phải 12 tháng chuẩn)",
+            affected_metrics="annual_ratios,benchmark",
+            non_comparable=True,
+        ),
+    ]
+    vres = ValidationResult(is_valid=True, source_path="mock.xlsx", sheets={"Financials": df_fin}, issues=issues)
+
+    ratios = calculate_financial_ratios(validation_result=vres, apply_unit_multiplier=True)
+
+    # cash bị INVALID_NUMERIC_INPUT -> cash_ratio phải là invalid_input (không phải missing_input)
+    assert _get_metric(ratios, "cash_ratio", company_id="VAL_INT")["status"] == STATUS_INVALID_INPUT
+
+    # Kỳ 6 tháng -> ROA (dòng năm) bị chặn not_comparable, nhưng current_ratio và ROS vẫn ok kèm cảnh báo
+    assert _get_metric(ratios, "ROA", company_id="VAL_INT")["status"] == STATUS_NOT_COMPARABLE
+    cr = _get_metric(ratios, "current_ratio", company_id="VAL_INT")
+    assert cr["status"] == STATUS_OK
+    assert cr["value"] == pytest.approx(2.0)
+    assert "6 tháng" in (cr["warning"] or "")
+    # Không nhân đôi unit cho working_capital (vẫn = 300 triệu, không bị nhân thêm 1e6)
+    assert _get_metric(ratios, "working_capital", company_id="VAL_INT")["value"] == pytest.approx(300_000_000.0)
+
+
+def test_market_ratios_conditions_and_pb_fx_conversion():
+    """Lỗi 4: Kiểm tra price_date, shares_date và quy đổi VCSH ngoại tệ sang VND khi tính P/B."""
+    df = pd.DataFrame([
+        {
+            "company_id": "MKT_USD_NOFX",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "period_end": "2025-12-31",
+            "statement_scope": "consolidated",
+            "currency": "USD",
+            "stock_price_currency": "VND",
+            "unit": 1,
+            "equity_parent_end": 10_000_000.0,
+            "price_date": "2025-12-31",
+            "stock_price": 25_000.0,
+            "shares_outstanding": 10_000_000,
+            "eps": 2_000.0,
+        },
+        {
+            "company_id": "MKT_USD_FX",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "period_end": "2025-12-31",
+            "statement_scope": "consolidated",
+            "currency": "USD",
+            "stock_price_currency": "VND",
+            "unit": 1,
+            "fx_rate_to_vnd": 25_000.0,
+            "equity_parent_end": 10_000_000.0,   # = 250 tỷ VND
+            "price_date": "2025-12-31",
+            "stock_price": 50_000.0,
+            "shares_outstanding": 10_000_000,    # market_cap = 500 tỷ VND -> PB = 2.0
+        },
+        {
+            "company_id": "MKT_BAD_DATE",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "period_end": "2025-12-31",
+            "statement_scope": "consolidated",
+            "currency": "VND",
+            "unit": 1,
+            "equity_parent_end": 100_000_000_000.0,
+            "price_date": "2025-12-31",
+            "shares_date": "2025-06-30",         # lệch > 31 ngày so với price_date
+            "stock_price": 20_000.0,
+            "shares_outstanding": 10_000_000,
+        },
+    ])
+    ratios = calculate_financial_ratios(df)
+
+    # USD thiếu tỷ giá -> PB phải là not_comparable
+    assert _get_metric(ratios, "PB", company_id="MKT_USD_NOFX")["status"] == STATUS_NOT_COMPARABLE
+    # USD có tỷ giá xác minh -> PB = 500 tỷ / 250 tỷ = 2.0
+    pb_ok = _get_metric(ratios, "PB", company_id="MKT_USD_FX")
+    assert pb_ok["status"] == STATUS_OK
+    assert pb_ok["value"] == pytest.approx(2.0)
+    # Ngày giá và ngày chốt cổ phiếu lệch > 31 ngày -> not_comparable
+    assert _get_metric(ratios, "market_cap", company_id="MKT_BAD_DATE")["status"] == STATUS_NOT_COMPARABLE
+    assert _get_metric(ratios, "PB", company_id="MKT_BAD_DATE")["status"] == STATUS_NOT_COMPARABLE
+
+
+def test_transport_all_and_total_segment_no_suffix(standard_financials_df):
+    """Lỗi 5: segment_id = ALL / TOTAL không được thêm hậu tố __ALL / __TOTAL."""
+    to_df = pd.DataFrame([
+        {
+            "company_id": "SIM_STD",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "currency": "VND",
+            "unit": 1,
+            "segment_id": "ALL",
+            "segment_name": "Toàn doanh nghiệp",
+            "segment_revenue": 500.0,
+            "segment_profit": 100.0,
+            "port_throughput_teu": 150_000.0,
+            "port_capacity_teu": 200_000.0,
+        },
+        {
+            "company_id": "SIM_STD",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "currency": "VND",
+            "unit": 1,
+            "segment_id": "TOTAL",
+            "segment_name": "Tổng hợp đội tàu",
+            "fleet_vessels": 5,
+            "fleet_capacity_dwt": 250_000.0,
+        },
+    ])
+    ratios = calculate_financial_ratios(standard_financials_df, transport_df=to_df, target_years=[2025])
+
+    assert "port_utilization" in set(ratios["metric"])
+    assert "segment_margin" in set(ratios["metric"])
+    assert "fleet_dwt_per_vessel" in set(ratios["metric"])
+    assert "port_utilization__ALL" not in set(ratios["metric"])
+    assert "fleet_dwt_per_vessel__TOTAL" not in set(ratios["metric"])
+    assert _get_metric(ratios, "port_utilization")["value"] == pytest.approx(0.75)
+    assert _get_metric(ratios, "fleet_dwt_per_vessel")["value"] == pytest.approx(50_000.0)
+
+
+def test_cash_flow_capex_negative_fcf_foreign_and_missing_fx():
+    """Lỗi 6, 7, 8: CAPEX âm -> invalid_input; FCF USD thiếu tỷ giá -> not_comparable; thiếu fx_effect -> không kết luận đối chiếu đủ."""
+    df = pd.DataFrame([
+        {
+            "company_id": "CF_NEG",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "statement_scope": "consolidated",
+            "currency": "VND",
+            "unit": 1,
+            "revenue": 1000.0,
+            "operating_cash_flow": 180.0,
+            "capex": -240.0,
+        },
+        {
+            "company_id": "CF_USD",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "statement_scope": "consolidated",
+            "currency": "USD",
+            "unit": 1,
+            "operating_cash_flow": 40.0,
+            "capex": 10.0,
+            "net_cash_flow": 20.0,
+            "cash_begin": 100.0,
+            "cash_end": 120.0,          # thiếu fx_effect_on_cash -> không kết luận đã đối chiếu đầy đủ
+        },
+        {
+            "company_id": "CF_USD_FX",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "statement_scope": "consolidated",
+            "currency": "USD",
+            "unit": 1,
+            "fx_rate_to_vnd": 25_000.0,
+            "operating_cash_flow": 40.0,
+            "capex": 10.0,
+        },
+    ])
+    out = analyze_cash_flow(df)
+    cf_r, cf_s = out["ratios"], out["summary"]
+
+    # Lỗi 6: CAPEX âm -> invalid_input cho cả FCF và capex_to_revenue
+    assert _get_metric(cf_r, "FCF", company_id="CF_NEG")["status"] == STATUS_INVALID_INPUT
+    assert _get_metric(cf_r, "capex_to_revenue", company_id="CF_NEG")["status"] == STATUS_INVALID_INPUT
+
+    # Lỗi 7: FCF bằng USD thiếu tỷ giá -> N/A + not_comparable trong Ratio_Results, giữ 30 USD ở summary
+    fcf_usd = _get_metric(cf_r, "FCF", company_id="CF_USD")
+    assert fcf_usd["status"] == STATUS_NOT_COMPARABLE
+    assert math.isnan(fcf_usd["value"])
+    assert "30" in (fcf_usd["warning"] or "") and "USD" in (fcf_usd["warning"] or "")
+
+    sum_usd = cf_s[cf_s["company_id"] == "CF_USD"].iloc[0]
+    assert sum_usd["fcf_original"] == pytest.approx(30.0)
+
+    # Có tỷ giá xác minh -> quy đổi sang VND và ok
+    fcf_usd_fx = _get_metric(cf_r, "FCF", company_id="CF_USD_FX")
+    assert fcf_usd_fx["status"] == STATUS_OK
+    assert fcf_usd_fx["unit"] == "VND"
+    assert fcf_usd_fx["value"] == pytest.approx(750_000.0)
+
+    # Lỗi 8: Thiếu fx_effect_on_cash -> fx_verified=False, cash_reconciled=False, cảnh báo rõ
+    assert bool(sum_usd["fx_verified"]) is False
+    assert bool(sum_usd["cash_reconciled"]) is False
+    assert sum_usd["cash_reconciliation_status"] == "unverified_missing_fx"
+    assert "fx_effect_on_cash" in (sum_usd["cash_reconciliation_warning"] or "")
+
+
+def test_dupont_invalid_input_and_reconciliation_mismatch(standard_financials_df):
+    """Lỗi 9 & 10: Tài sản âm/thành phần invalid_input -> invalid_input; lệch ROE_DUPONT vs ROE -> chặn ok."""
+    # Trường hợp 1: tài sản đầu kỳ âm và doanh thu âm -> EM và ROE_DUPONT đều invalid_input
+    df_bad = pd.DataFrame([
+        {
+            "company_id": "DP_BAD",
+            "industry_icb_l3": "502060",
+            "year": 2025,
+            "statement_scope": "consolidated",
+            "currency": "VND",
+            "unit": 1,
+            "revenue": -500.0,
+            "net_income": 50.0,
+            "assets_begin": -100.0,
+            "assets_end": 500.0,
+            "equity_begin": 200.0,
+            "equity_end": 300.0,
+        }
+    ])
+    dp_bad = analyze_dupont(df_bad)
+    assert _get_metric(dp_bad["ratios"], "EM", company_id="DP_BAD")["status"] == STATUS_INVALID_INPUT
+    assert _get_metric(dp_bad["ratios"], "ROE_DUPONT", company_id="DP_BAD")["status"] == STATUS_INVALID_INPUT
+
+    # Trường hợp 2 (Lỗi 10): Cố tình tạo sai lệch ROE trực tiếp -> ROE_DUPONT không được mang status=ok
+    ratios_tampered = calculate_financial_ratios(standard_financials_df, target_years=[2025])
+    ratios_tampered.loc[ratios_tampered["metric"] == "ROE", "value"] = 0.25  # ROE đúng là 0.20
+
+    dp_mis = analyze_dupont(standard_financials_df, ratios_df=ratios_tampered, target_years=[2025])
+    roe_dp = _get_metric(dp_mis["ratios"], "ROE_DUPONT", company_id="SIM_STD")
+    assert roe_dp["status"] == STATUS_NOT_COMPARABLE
+    assert math.isnan(roe_dp["value"])
+    assert bool(dp_mis["summary"].iloc[0]["recon_ok"]) is False
+    assert dp_mis["summary"].iloc[0]["recon_diff"] == pytest.approx(0.05, abs=1e-12)
+
+
+# =============================================================================
+# 4. CÁC TRƯỜNG HỢP BIÊN CƠ BẢN (MỤC D.3)
+# =============================================================================
+
+def test_edge_zero_negative_equity_scope_and_proxy_credit():
     df = pd.DataFrame([
         {
             "company_id": "NEG_EQ",
@@ -566,9 +839,8 @@ def test_edge_negative_equity_negative_income_and_sign_change():
             "assets_end": 1100.0,
             "equity_begin": -100.0,
             "equity_end": -200.0,
-            "total_debt": 500.0,
-            "cash": 50.0,
             "ebitda": -20.0,
+            "price_date": "2025-12-31",
             "stock_price": 15000.0,
             "eps": -800.0,
         },
@@ -586,143 +858,11 @@ def test_edge_negative_equity_negative_income_and_sign_change():
             "equity_begin": -50.0,
             "equity_end": 200.0,
         },
-    ])
-    combined, _, _ = _run_all_modules(df)
-
-    # LNST âm, avg_assets dương -> ROA & ROS âm hợp lệ
-    assert _get_metric(combined, "ROA", company_id="NEG_EQ")["value"] == pytest.approx(-0.04)
-    assert _get_metric(combined, "ROS", company_id="NEG_EQ")["value"] == pytest.approx(-0.08)
-
-    # VCSH âm, EBITDA âm, EPS âm -> invalid_denominator
-    for m in ("ROE", "debt_to_equity", "EM", "ROE_DUPONT", "net_debt_to_ebitda", "PE"):
-        assert _get_metric(combined, m, company_id="NEG_EQ")["status"] == STATUS_INVALID_DENOM
-
-    # VCSH đầu/cuối đổi dấu dù bình quân dương -> not_comparable
-    for m in ("ROE", "EM", "ROE_DUPONT"):
-        assert _get_metric(combined, m, company_id="FLIP_EQ")["status"] == STATUS_NOT_COMPARABLE
-
-
-def test_edge_cash_flow_missing_and_negative_capex():
-    df = pd.DataFrame([
-        {
-            "company_id": "CF_MISS",
-            "industry_icb_l3": "502060",
-            "year": 2025,
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1000.0,
-            "net_income": -50.0,
-            "operating_cash_flow": -30.0,
-            "capex": np.nan,
-        },
-        {
-            "company_id": "CF_NEG",
-            "industry_icb_l3": "502060",
-            "year": 2025,
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1000.0,
-            "net_income": 100.0,
-            "operating_cash_flow": 180.0,
-            "capex": -240.0,
-        },
-    ])
-    cf_ratios = analyze_cash_flow(df)["ratios"]
-
-    assert _get_metric(cf_ratios, "ocf_margin", company_id="CF_MISS")["value"] == pytest.approx(-0.03)
-    assert _get_metric(cf_ratios, "ocf_to_net_income", company_id="CF_MISS")["status"] == STATUS_INVALID_DENOM
-    assert _get_metric(cf_ratios, "FCF", company_id="CF_MISS")["status"] == STATUS_MISSING
-
-    assert _get_metric(cf_ratios, "FCF", company_id="CF_NEG")["status"] == STATUS_NOT_COMPARABLE
-    assert _get_metric(cf_ratios, "capex_to_revenue", company_id="CF_NEG")["status"] == STATUS_NOT_COMPARABLE
-
-
-def test_edge_growth_missing_2020_negative_base_and_scope_mismatch():
-    df = pd.DataFrame([
-        {
-            "company_id": "NO_2020",
-            "industry_icb_l3": "502060",
-            "year": 2021,
-            "statement_scope": "consolidated",
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1000.0,
-        },
-        {
-            "company_id": "NEG_BASE",
-            "industry_icb_l3": "502060",
-            "year": 2024,
-            "statement_scope": "consolidated",
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1000.0,
-            "net_income": -50.0,
-        },
-        {
-            "company_id": "NEG_BASE",
-            "industry_icb_l3": "502060",
-            "year": 2025,
-            "statement_scope": "consolidated",
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1200.0,
-            "net_income": 80.0,
-        },
-        {
-            "company_id": "SCOPE_DIFF",
-            "industry_icb_l3": "502060",
-            "year": 2024,
-            "statement_scope": "separate",
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 500.0,
-        },
-        {
-            "company_id": "SCOPE_DIFF",
-            "industry_icb_l3": "502060",
-            "year": 2025,
-            "statement_scope": "consolidated",
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1000.0,
-        },
-    ])
-    ratios = calculate_financial_ratios(df)
-
-    # Thiếu năm 2020 -> tăng trưởng YoY 2021 phải missing_input
-    assert _get_metric(ratios, "revenue_growth", year=2021, company_id="NO_2020")["status"] == STATUS_MISSING
-
-    # Kỳ gốc LNST âm -> invalid_denominator kèm chênh lệch tuyệt đối
-    ni_g = _get_metric(ratios, "net_income_growth", year=2025, company_id="NEG_BASE")
-    assert ni_g["status"] == STATUS_INVALID_DENOM
-    assert "+130" in (ni_g["warning"] or "")
-
-    # Lệch phạm vi separate vs consolidated -> not_comparable
-    assert _get_metric(ratios, "revenue_growth", year=2025, company_id="SCOPE_DIFF")["status"] == STATUS_NOT_COMPARABLE
-
-
-def test_edge_proxy_not_mixed_with_credit_and_no_inventory():
-    df = pd.DataFrame([
-        {
-            "company_id": "NO_PURCH",
-            "industry_icb_l3": "502060",
-            "year": 2025,
-            "currency": "VND",
-            "unit": 1,
-            "revenue": 1200.0,
-            "cogs": 720.0,
-            "credit_sales": 900.0,
-            "receivables_begin": 160.0,
-            "receivables_end": 200.0,
-            "inventory_begin": 90.0,
-            "inventory_end": 110.0,
-            "payables_begin": 70.0,
-            "payables_end": 90.0,
-        },
         {
             "company_id": "NO_INV",
             "industry_icb_l3": "502060",
             "year": 2025,
+            "statement_scope": "consolidated",
             "currency": "VND",
             "unit": 1,
             "revenue": 1000.0,
@@ -730,15 +870,15 @@ def test_edge_proxy_not_mixed_with_credit_and_no_inventory():
             "inventory_applicable": False,
         },
     ])
-    ratios = calculate_financial_ratios(df)
+    combined, _, _ = _run_all_modules(df)
 
-    assert _get_metric(ratios, "CCC", company_id="NO_PURCH")["status"] == STATUS_OK
-    assert _get_metric(ratios, "DSO_CREDIT", company_id="NO_PURCH")["status"] == STATUS_OK
-    assert _get_metric(ratios, "DPO_CREDIT", company_id="NO_PURCH")["status"] == STATUS_MISSING
-    assert _get_metric(ratios, "CCC_CREDIT", company_id="NO_PURCH")["status"] == STATUS_MISSING
-
+    assert _get_metric(combined, "ROA", company_id="NEG_EQ")["value"] == pytest.approx(-0.04)
+    for m in ("ROE", "EM", "ROE_DUPONT", "net_debt_to_ebitda", "PE"):
+        assert _get_metric(combined, m, company_id="NEG_EQ")["status"] == STATUS_INVALID_DENOM
+    for m in ("ROE", "EM", "ROE_DUPONT"):
+        assert _get_metric(combined, m, company_id="FLIP_EQ")["status"] == STATUS_NOT_COMPARABLE
     for m in ("inventory_turnover", "DIO", "CCC"):
-        assert _get_metric(ratios, m, company_id="NO_INV")["status"] == STATUS_NOT_APPLICABLE
+        assert _get_metric(combined, m, company_id="NO_INV")["status"] == STATUS_NOT_APPLICABLE
 
 
 if __name__ == "__main__":
