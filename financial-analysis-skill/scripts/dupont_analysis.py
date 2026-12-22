@@ -27,7 +27,6 @@ RATIO_RESULT_COLUMNS = [
     "source",
 ]
 
-# Thứ tự ưu tiên trạng thái lỗi khi ROE_DUPONT kế thừa từ thành phần
 ERROR_PRIORITY = {
     "missing_input": 1,
     "not_comparable": 2,
@@ -49,17 +48,13 @@ def _is_missing(val: Any) -> bool:
 
 
 def _to_finite_float(val: Any) -> Optional[float]:
-    if _is_missing(val):
-        return None
-    if isinstance(val, bool):
+    if _is_missing(val) or isinstance(val, bool):
         return None
     try:
         num = float(val)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(num):
-        return None
-    return num
+    return num if math.isfinite(num) else None
 
 
 def _make_row(
@@ -110,7 +105,6 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     industry = str(record.get("industry_icb_l3", ""))
     source = str(record.get("source", ""))
 
-    # Nếu các đầu vào không cùng phạm vi BCTC / đơn vị chưa chuẩn hóa
     if record.get("not_comparable_flag", False):
         reason = str(record.get("warning", "Khác phạm vi BCTC, kỳ hoặc đơn vị chưa chuẩn hóa"))
         return [
@@ -125,7 +119,6 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
             ]
         ]
 
-    # Đọc thô và kiểm tra kiểu / hữu hạn
     raw_fields = {
         "revenue": record.get("revenue"),
         "net_income": record.get("net_income"),
@@ -150,7 +143,6 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
                 parsed[k] = num
                 field_state[k] = "ok"
 
-    # Tính biến dẫn xuất bình quân
     avg_assets: Optional[float] = None
     avg_assets_state = "ok"
     if field_state["assets_begin"] != "ok" or field_state["assets_end"] != "ok":
@@ -226,10 +218,11 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     elif avg_equity < 0:
         em_status = "invalid_denominator"
         em_warn = "avg_equity âm"
+    elif equity_sign_changed:
+        em_status = "not_comparable"
+        em_warn = "VCSH đầu/cuối kỳ đổi dấu dù bình quân dương; để trống value chuẩn và loại khỏi benchmark (not_comparable)"
     else:
         em_val = avg_assets / avg_equity
-        if equity_sign_changed:
-            em_warn = "VCSH đầu/cuối kỳ đổi dấu; loại khỏi benchmark (not_comparable)"
 
     # 4. ROA trực tiếp = net_income / avg_assets (độc lập với lỗi của ROS/DuPont)
     roa_val, roa_status, roa_warn = None, "ok", ""
@@ -243,7 +236,6 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
         roa_status = "zero_denominator"
         roa_warn = "avg_assets bằng 0"
     else:
-        # net_income hữu hạn (có thể âm) và avg_assets > 0 -> vẫn tính ROA
         roa_val = parsed["net_income"] / avg_assets
 
     # 5. ROE trực tiếp = net_income / avg_equity
@@ -257,25 +249,26 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     elif avg_equity < 0:
         roe_status = "invalid_denominator"
         roe_warn = "avg_equity âm"
+    elif equity_sign_changed:
+        roe_status = "not_comparable"
+        roe_warn = "VCSH đầu/cuối kỳ đổi dấu dù bình quân dương; để trống value chuẩn và loại khỏi benchmark (not_comparable)"
     else:
         roe_val = parsed["net_income"] / avg_equity
-        if equity_sign_changed:
-            roe_warn = "VCSH đầu/cuối kỳ đổi dấu; loại khỏi benchmark (not_comparable)"
 
     # 6. ROE_DUPONT = ROS * ATO * EM
     roe_dp_val, roe_dp_status, roe_dp_warn = None, "ok", ""
     component_statuses = [ros_status, ato_status, em_status]
     if any(s != "ok" for s in component_statuses):
         roe_dp_status = _pick_priority_status(component_statuses)
-        roe_dp_warn = f"Thành phần không hợp lệ (ROS={ros_status}, ATO={ato_status}, EM={em_status})"
+        if equity_sign_changed:
+            roe_dp_warn = "VCSH đầu/cuối kỳ đổi dấu dù bình quân dương; để trống value chuẩn và loại khỏi benchmark (not_comparable)"
+        else:
+            roe_dp_warn = f"Thành phần không hợp lệ (ROS={ros_status}, ATO={ato_status}, EM={em_status})"
     else:
         roe_dp_val = ros_val * ato_val * em_val
-        if equity_sign_changed:
-            roe_dp_warn = "VCSH đầu/cuối kỳ đổi dấu; loại khỏi benchmark (not_comparable)"
-        elif roe_val is not None and not math.isclose(roe_val, roe_dp_val, rel_tol=1e-10, abs_tol=1e-10):
+        if roe_val is not None and not math.isclose(roe_val, roe_dp_val, rel_tol=1e-10, abs_tol=1e-10):
             roe_dp_warn = f"Cảnh báo lệch kiểm tra chéo: ROE={roe_val} vs ROE_DUPONT={roe_dp_val}"
 
-    # Kiểm tra chéo ROA vs ROS * ATO khi cả ba hợp lệ
     if roa_status == "ok" and ros_status == "ok" and ato_status == "ok":
         if not math.isclose(roa_val, ros_val * ato_val, rel_tol=1e-10, abs_tol=1e-10):
             roa_warn = f"Cảnh báo lệch kiểm tra chéo: ROA={roa_val} vs ROS*ATO={ros_val * ato_val}"
@@ -291,7 +284,6 @@ def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def run_dupont_batch(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Chạy phân tích DuPont cho danh sách nhiều doanh nghiệp/năm."""
     results: List[Dict[str, Any]] = []
     for rec in records:
         results.extend(compute_dupont_for_row(rec))
@@ -299,7 +291,6 @@ def run_dupont_batch(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 if __name__ == "__main__":
-    # Tự kiểm thử nhanh với bộ số mô phỏng SIM_DUPONT_FULL
     sim_full = {
         "company_id": "SIM_DUPONT_FULL",
         "year": 2025,
@@ -312,6 +303,5 @@ if __name__ == "__main__":
         "equity_end": 650,
         "source": "SIM_DUPONT_FULL",
     }
-    rows = compute_dupont_for_row(sim_full)
-    for r in rows:
+    for r in compute_dupont_for_row(sim_full):
         print(f"{r['metric']:10s} | value={str(r['value']):8s} | unit={r['unit']:5s} | status={r['status']}")
