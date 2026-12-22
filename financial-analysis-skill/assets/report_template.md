@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 # Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
 
 > **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn 2021–2025, có năm 2020 và mốc `2020-12` hỗ trợ). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
@@ -182,8 +180,5 @@ from __future__ import annotations
 
 - **BCTC & công bố chính thức:** `{{primary_filings_list}}` (đối chiếu chi tiết từng ô tại sheet `Sources`).
 - **Tài liệu Skill & học phần:** `data_dictionary.md`, `financial_formulas.md`, `industry_benchmark.md`, `regression_guidelines.md`, `ethics.md`, `assets/input_template.xlsx`, `scripts/validate_data.py`, `{{course_references}}`.
-- **Ghi chú đối chiếu quy ước chưa chốt:** `{{unresolved_issues_note}}` (ví dụ: `ISC-01` `invalid_input`, `ISC-02` mã lỗi thiếu tỷ giá, `ISC-03` đơn vị lưu `money` = `VND`, `ISC-06` mã ICB L3).
-"""
-```[cite: 15]
-
-*(Khi dán lên file `assets/report_template.md`, nếu muốn dứt điểm luôn Lỗi 1 của reviewer thì bạn chỉ cần xóa thêm 2 dòng `from __future__ import annotations` ở đầu và `"""` ở cuối.)*
+- **Quy ước đã xác định & ghi chú đối chiếu:** Mã trạng thái `invalid_input` và đơn vị tiền tệ lưu chuẩn `VND` đã được xác định trong `references/data_dictionary.md`; các điểm còn mở nếu có: `{{unresolved_issues_note}}` (ví dụ `ISC-02`, `ISC-06`).
+- **Tích hợp `generate_report.py`:** `{{generate_report_integration_note}}` (cần phối hợp thành viên phụ trách script để đọc template và thay thế placeholder `{{...}}` đúng chuẩn).
