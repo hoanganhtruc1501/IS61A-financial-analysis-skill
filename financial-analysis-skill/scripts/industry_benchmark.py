@@ -9,24 +9,27 @@ Triển khai đúng đặc tả tại:
 Đầu ra:
 1. `Ratio_Results` (15 cột) đã điền industry_median, industry_q1, industry_q3,
    peer_count, peer_set_id, gap (giữ nguyên status gốc của chỉ tiêu DN).
-2. `Industry_Benchmark` (12 cột) tổng hợp theo khóa
+2. `Industry_Benchmark` (12 cột) tổng hợp theo khóa duy nhất
    `(year, industry_icb_l3, metric, peer_set_id)`.
 
-Quy tắc cốt lõi:
-- Hỗ trợ giao diện chuẩn `pandas.DataFrame` (đồng bộ với validate_data.py) và tương thích ngược `Iterable[Dict]`.
-- Tách bạch tuyệt đối dữ liệu mô phỏng (`SIM_*`, `is_simulated=True`) khỏi tập benchmark thật.
-- Lọc theo cùng `year`, `metric`, `unit`, phạm vi BCTC (`statement_scope`), và phương pháp/năm gốc
-  (`proxy` vs `credit`, `retrospective` vs `point_in_time`, `base_year`) — không trộn lẫn.
-- Chống đếm trùng theo khóa `(company_id, year, metric)`.
-- Phân biệt rõ mẫu 5 DN gồm TMS (`GROUP_5_LOGISTICS`, inclusive=True) với mẫu 4 DN không gồm TMS
-  (`GROUP_4_LOGISTICS_EX_TMS`, inclusive=False); không gọi mẫu 5 DN là "trung vị toàn ngành".
-- 4 ngưỡng `peer_count`:
-  * 0     : để trống median, Q1, Q3, gap; ghi `peer_count = 0` vào chính cột `peer_count`; giữ nguyên `status = ok`.
-  * 1–2   : chỉ tính median và gap; để trống Q1, Q3 (cảnh báo cỡ mẫu rất nhỏ; nếu inclusive & n=1 cảnh báo gap=0).
-  * 3–4   : tính đủ median, Q1, Q3, gap + cảnh báo cỡ mẫu nhỏ (`peer_count < 5`).
-  * >= 5  : tính đủ median, Q1, Q3, gap.
-- Nội suy tuyến tính khớp tuyệt đối Excel `MEDIAN` / `QUARTILE.INC` và Pandas `median()` / `quantile(..., interpolation="linear")`.
-- Không tự gán mã `industry_icb_l3`; cảnh báo nếu phát hiện trộn mã 502060 và 2770.
+Cập nhật theo review kỹ thuật:
+1. Giữ cố định tập 4 doanh nghiệp (`GROUP_4_LOGISTICS_EX_TMS`: GMD, VSC, PVT, HAH) cho tất cả
+   kết quả so sánh (`peer_count = 4` cho cả TMS, GMD, VSC, PVT, HAH). Nếu gọi chế độ
+   leave-one-out (`inclusive=False`) để loại từng doanh nghiệp đang xét khỏi tập của chính nó,
+   gán mã `peer_set_id` riêng (`<base>__LOO_EX_<company_id>`) và ghi rõ giải thích phương pháp.
+2. Bảo đảm khóa `(year, industry_icb_l3, metric, peer_set_id)` trong `Industry_Benchmark`
+   luôn duy nhất — tự động phân biệt mã `peer_set_id` theo phạm vi BCTC (`__CONSOLIDATED` /
+   `__SEPARATE`), phương pháp/năm gốc hoặc đơn vị khi cùng tồn tại nhiều phân nhóm trong dữ liệu,
+   giữ nguyên đúng schema 12 cột.
+3. Không tính benchmark khi doanh nghiệp thiếu hoặc sai thông tin phạm vi BCTC (`statement_scope`
+   khác `consolidated`/`separate`): loại khỏi tập tính trung vị; nếu toàn bộ doanh nghiệp chưa có
+   phạm vi BCTC thì trả `peer_count = 0`, để trống trung vị/tứ phân vị/`gap` (`not_comparable`
+   ở `Industry_Benchmark`, giữ nguyên `value` và `status` gốc của DN ở `Ratio_Results`).
+4. Giới hạn chặt danh sách 5 doanh nghiệp (`GMD, VSC, TMS, PVT, HAH`) cho mã mặc định
+   `GROUP_5_LOGISTICS` (và 4 doanh nghiệp `GMD, VSC, PVT, HAH` cho `GROUP_4_LOGISTICS_EX_TMS`).
+   Doanh nghiệp ngoài danh sách không được đưa vào tập `GROUP_5_LOGISTICS`; nếu người dùng truyền
+   danh sách `peer_companies` tùy chỉnh khác nhóm cố định thì tự động dùng mã tập so sánh riêng
+   (`CUSTOM_PEER_SET`) kèm cảnh báo.
 """
 
 from __future__ import annotations
@@ -74,14 +77,19 @@ INDUSTRY_BENCHMARK_COLUMNS: List[str] = [
 
 DEFAULT_PEER_SET_ID = "GROUP_5_LOGISTICS"
 EXCLUSIVE_PEER_SET_ID = "GROUP_4_LOGISTICS_EX_TMS"
+CUSTOM_PEER_SET_ID = "CUSTOM_PEER_SET"
+
 DEFAULT_GROUP_5_TICKERS: Tuple[str, ...] = ("GMD", "VSC", "TMS", "PVT", "HAH")
+DEFAULT_GROUP_4_EX_TMS_TICKERS: Tuple[str, ...] = ("GMD", "VSC", "PVT", "HAH")
+
+VALID_SCOPES = {"consolidated", "separate"}
 ICB_LEGACY_CODE = "2770"
 ICB_CURRENT_CODE = "502060"
 
-_SCOPE_RE = re.compile(r"scope\s*=\s*(consolidated|separate)", re.IGNORECASE)
-_BASE_YEAR_RE = re.compile(r"base_year\s*=\s*(\d{4})", re.IGNORECASE)
+_SCOPE_RE = re.compile(r"\bscope\s*=\s*([a-zA-Z0-9_\-]+)", re.IGNORECASE)
+_BASE_YEAR_RE = re.compile(r"\bbase_year\s*=\s*(\d{4})\b", re.IGNORECASE)
 _METHOD_RE = re.compile(r"(?:method|phương pháp)\s*[:=]\s*([a-zA-Z0-9_\-]+)", re.IGNORECASE)
-_TIMING_RE = re.compile(r" (retrospective|point_in_time) ", re.IGNORECASE)
+_TIMING_RE = re.compile(r"\b(retrospective|point_in_time)\b", re.IGNORECASE)
 
 
 def _is_missing(val: Any) -> bool:
@@ -143,16 +151,33 @@ def _append_warning(existing: Any, note: str) -> str:
     return f"{ex_str}; {note_clean}"
 
 
-def _extract_scope(row: Dict[str, Any], scope_lookup: Dict[Tuple[str, int], str]) -> str:
+def _extract_scope_info(
+    row: Dict[str, Any],
+    scope_lookup: Dict[Tuple[str, int], str],
+) -> Tuple[str, str]:
+    """Trích xuất phạm vi BCTC và kiểm tra hợp lệ (`consolidated` / `separate`).
+
+    Trả về `(scope_norm, scope_status)` với `scope_status` thuộc `{'ok', 'missing', 'invalid'}`.
+    """
+    raw_scope: Optional[str] = None
     if not _is_missing(row.get("statement_scope")):
-        return str(row["statement_scope"]).strip().lower()
-    cid = str(row.get("company_id", "")).strip().upper()
-    yr_f = _to_finite_float(row.get("year"))
-    if yr_f is not None and (cid, int(yr_f)) in scope_lookup:
-        return scope_lookup[(cid, int(yr_f))]
-    src = "" if _is_missing(row.get("source")) else str(row["source"])
-    m = _SCOPE_RE.search(src)
-    return m.group(1).lower() if m else ""
+        raw_scope = str(row["statement_scope"]).strip().lower()
+    else:
+        cid = "" if _is_missing(row.get("company_id")) else str(row["company_id"]).strip().upper()
+        yr_f = _to_finite_float(row.get("year"))
+        if cid and yr_f is not None and (cid, int(yr_f)) in scope_lookup:
+            raw_scope = scope_lookup[(cid, int(yr_f))].strip().lower()
+        else:
+            src = "" if _is_missing(row.get("source")) else str(row["source"])
+            m = _SCOPE_RE.search(src)
+            if m:
+                raw_scope = m.group(1).strip().lower()
+
+    if not raw_scope:
+        return "", "missing"
+    if raw_scope not in VALID_SCOPES:
+        return raw_scope, "invalid"
+    return raw_scope, "ok"
 
 
 def _extract_method_signature(row: Dict[str, Any]) -> str:
@@ -171,7 +196,7 @@ def _extract_method_signature(row: Dict[str, Any]) -> str:
         parts.append(f"base_year={m_base.group(1)}")
 
     m_meth = _METHOD_RE.search(combined)
-    if m_meth and not parts:
+    if m_meth and not any(p.startswith("method=") for p in parts):
         parts.append(f"method={m_meth.group(1).lower()}")
 
     m_time = _TIMING_RE.search(combined)
@@ -179,6 +204,47 @@ def _extract_method_signature(row: Dict[str, Any]) -> str:
         parts.append(f"timing={m_time.group(1).lower()}")
 
     return "|".join(parts)
+
+
+def _sanitize_id_token(text: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", text.strip().upper()).strip("_")
+    return cleaned or "NA"
+
+
+def _resolve_peer_set_policy(
+    peer_set_id: str,
+    peer_companies: Optional[Sequence[str]],
+) -> Tuple[str, Optional[set], str]:
+    """Cố định danh sách doanh nghiệp cho các mã tập chuẩn và ngăn gán nhầm mã `GROUP_5_LOGISTICS`.
+
+    Trả về `(effective_base_peer_set_id, allowed_peers_or_None, policy_warning)`.
+    """
+    pid = str(peer_set_id).strip() or DEFAULT_PEER_SET_ID
+
+    if peer_companies is None:
+        if pid == DEFAULT_PEER_SET_ID:
+            return pid, set(DEFAULT_GROUP_5_TICKERS), ""
+        if pid == EXCLUSIVE_PEER_SET_ID:
+            return pid, set(DEFAULT_GROUP_4_EX_TMS_TICKERS), ""
+        return pid, None, ""
+
+    explicit_set = {str(c).strip().upper() for c in peer_companies if not _is_missing(c)}
+
+    if pid == DEFAULT_PEER_SET_ID and explicit_set != set(DEFAULT_GROUP_5_TICKERS):
+        warn = (
+            f"Danh sách peer_companies ({','.join(sorted(explicit_set))}) khác tập cố định 5 DN "
+            f"({','.join(DEFAULT_GROUP_5_TICKERS)}); đổi peer_set_id thành {CUSTOM_PEER_SET_ID}"
+        )
+        return CUSTOM_PEER_SET_ID, explicit_set, warn
+
+    if pid == EXCLUSIVE_PEER_SET_ID and explicit_set != set(DEFAULT_GROUP_4_EX_TMS_TICKERS):
+        warn = (
+            f"Danh sách peer_companies ({','.join(sorted(explicit_set))}) khác tập cố định 4 DN loại TMS "
+            f"({','.join(DEFAULT_GROUP_4_EX_TMS_TICKERS)}); đổi peer_set_id thành {CUSTOM_PEER_SET_ID}"
+        )
+        return CUSTOM_PEER_SET_ID, explicit_set, warn
+
+    return pid, explicit_set, ""
 
 
 def quantile_linear(values: Sequence[float], q: float) -> float:
@@ -212,7 +278,8 @@ def compute_peer_stats(
     clean = [float(v) for v in peer_values if _to_finite_float(v) is not None]
     n = len(clean)
 
-    is_fixed_sample = peer_set_id in (DEFAULT_PEER_SET_ID, EXCLUSIVE_PEER_SET_ID)
+    base_pid = peer_set_id.split("__")[0]
+    is_fixed_sample = base_pid in (DEFAULT_PEER_SET_ID, EXCLUSIVE_PEER_SET_ID)
     sample_label = (
         "trung vị mẫu so sánh (không phải trung vị toàn ngành)"
         if is_fixed_sample
@@ -272,6 +339,71 @@ def compute_peer_stats(
     }
 
 
+def _assign_unique_group_peer_set_ids(
+    all_groups: List[Tuple[int, str, str, str, str, str]],
+    icb_codes_seen: Dict[Tuple[int, str, str, str, str, str], set],
+    *,
+    base_peer_set_id: str,
+    group_by_icb: bool,
+) -> Dict[Tuple[int, str, str, str, str, str], str]:
+    """Tạo `peer_set_id` duy nhất cho từng nhóm so sánh để đảm bảo bảng `Industry_Benchmark`
+    KHÔNG BAO GIỜ trùng khóa `(year, industry_icb_l3, metric, peer_set_id)`.
+
+    Quy tắc định danh (giữ đúng 12 cột chuẩn, không thêm cột ngoài schema):
+    - Nếu chỉ có 1 nhóm chuẩn `consolidated` cho `(year, icb_out, metric)` -> giữ nguyên `base_peer_set_id`.
+    - Nếu có phân nhóm `separate`, hoặc tồn tại từ 2 phân nhóm trở lên (khác `scope`, `method` hoặc `unit`)
+      trên cùng `(year, icb_out, metric)` -> gắn hậu tố tường minh `__CONSOLIDATED` / `__SEPARATE`,
+      `__<METHOD>` và `__UNIT_<UNIT>` khi cần để tách rạch ròi từng tập so sánh.
+    """
+    icb_out_by_gkey: Dict[Tuple[int, str, str, str, str, str], str] = {}
+    buckets: Dict[Tuple[int, str, str], List[Tuple[int, str, str, str, str, str]]] = {}
+
+    for gkey in all_groups:
+        yr, icb_key, metric, unit, scope_key, method_key = gkey
+        codes = icb_codes_seen.get(gkey, set())
+        icb_out = icb_key if group_by_icb else (next(iter(codes)) if len(codes) == 1 else "")
+        icb_out_by_gkey[gkey] = icb_out
+        buckets.setdefault((yr, icb_out, metric), []).append(gkey)
+
+    pid_map: Dict[Tuple[int, str, str, str, str, str], str] = {}
+    used_schema_keys: set = set()
+
+    for (yr, icb_out, metric), gkeys in buckets.items():
+        distinct_scopes = {gk[4] for gk in gkeys}
+        distinct_methods = {gk[5] for gk in gkeys}
+        distinct_units = {gk[3] for gk in gkeys}
+        has_multi_groups = len(gkeys) > 1
+
+        for gk in gkeys:
+            _, _, _, unit, scope_key, method_key = gk
+            suffixes: List[str] = []
+
+            if len(distinct_scopes) > 1 or (scope_key and scope_key != "consolidated"):
+                if scope_key:
+                    suffixes.append(_sanitize_id_token(scope_key))
+            elif has_multi_groups and scope_key:
+                suffixes.append(_sanitize_id_token(scope_key))
+
+            if len(distinct_methods) > 1 and method_key:
+                suffixes.append(_sanitize_id_token(method_key))
+
+            if len(distinct_units) > 1 and unit:
+                suffixes.append(f"UNIT_{_sanitize_id_token(unit)}")
+
+            candidate = base_peer_set_id if not suffixes else f"{base_peer_set_id}__{'__'.join(suffixes)}"
+
+            final_pid = candidate
+            seq = 2
+            while (yr, icb_out, metric, final_pid) in used_schema_keys:
+                final_pid = f"{candidate}__G{seq}"
+                seq += 1
+
+            used_schema_keys.add((yr, icb_out, metric, final_pid))
+            pid_map[gk] = final_pid
+
+    return pid_map
+
+
 def apply_industry_benchmark(
     ratio_rows: Iterable[Dict[str, Any]],
     *,
@@ -281,29 +413,48 @@ def apply_industry_benchmark(
     group_by_icb: bool = False,
     group_by_statement_scope: bool = True,
     group_by_method: bool = True,
+    require_statement_scope: bool = True,
     scope_lookup: Optional[Dict[Tuple[str, int], str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Lõi tính benchmark dạng danh sách dict (tương thích ngược và gọi nội bộ bởi `run_industry_benchmark`)."""
-    allowed_peers = (
-        {str(c).strip().upper() for c in peer_companies} if peer_companies is not None else None
-    )
+    """Lõi tính benchmark dạng danh sách dict (tương thích ngược và gọi nội bộ bởi `run_industry_benchmark`).
+
+    Lưu ý về `inclusive`:
+    - `inclusive=True` (mặc định): giữ **tập so sánh cố định** cho mọi doanh nghiệp (ví dụ 5 DN gồm TMS
+      cho `GROUP_5_LOGISTICS`, hoặc 4 DN cố định không gồm TMS cho `GROUP_4_LOGISTICS_EX_TMS`).
+    - `inclusive=False`: chế độ **leave-one-out** — loại riêng doanh nghiệp đang xét khỏi tập của chính nó,
+      tự động gắn mã `peer_set_id` riêng (`<base>__LOO_EX_<company_id>`) và ghi chú phương pháp.
+    """
+    effective_base_pid, allowed_peers, policy_warn = _resolve_peer_set_policy(peer_set_id, peer_companies)
     sc_map = scope_lookup or {}
 
     raw_rows = [copy.deepcopy(r) for r in ratio_rows]
 
-    # Bước 1: Thu thập tập quan sát hợp lệ (chống đếm trùng theo company_id trong cùng khóa nhóm)
-    # Khóa nhóm: (year, icb_key, metric, unit, scope_key, method_key)
+    # Bước 0: Phát hiện trùng khóa (company_id, year, metric) có giá trị xung đột ở đầu vào
+    seen_values: Dict[Tuple[str, int, str], List[float]] = {}
+    conflicting_keys: set = set()
+    for row in raw_rows:
+        cid_upper = "" if _is_missing(row.get("company_id")) else str(row["company_id"]).strip().upper()
+        yr_f = _to_finite_float(row.get("year"))
+        metric = str(row.get("metric", "")).strip()
+        val = _to_finite_float(row.get("value"))
+        if cid_upper and yr_f is not None and metric and val is not None and str(row.get("status", "")).strip() == "ok":
+            k = (cid_upper, int(yr_f), metric)
+            seen_values.setdefault(k, []).append(val)
+    for k, vals in seen_values.items():
+        if len(vals) > 1 and (max(vals) - min(vals)) > 1e-12:
+            conflicting_keys.add(k)
+
+    # Bước 1: Thu thập tập quan sát hợp lệ vào pool
     pool: Dict[Tuple[int, str, str, str, str, str], Dict[str, Tuple[float, str]]] = {}
     icb_codes_seen: Dict[Tuple[int, str, str, str, str, str], set] = {}
+    missing_scope_groups: Dict[Tuple[int, str, str, str], str] = {}
 
     for row in raw_rows:
         cid = "" if _is_missing(row.get("company_id")) else str(row["company_id"]).strip()
         cid_upper = cid.upper()
         if not cid_upper:
             continue
-        if allowed_peers is not None and cid_upper not in allowed_peers:
-            continue
-        if _is_excluded_from_benchmark(row):
+        if _is_simulated_company(cid_upper, row):
             continue
 
         yr_f = _to_finite_float(row.get("year"))
@@ -311,12 +462,29 @@ def apply_industry_benchmark(
             continue
         yr = int(yr_f)
         metric = str(row.get("metric", "")).strip()
-        unit = "" if _is_missing(row.get("unit")) else str(row.get("unit")).strip()
-        icb = "" if _is_missing(row.get("industry_icb_l3")) else str(row.get("industry_icb_l3")).strip()
+        unit = "" if _is_missing(row.get("unit")) else str(row["unit"]).strip()
+        icb = "" if _is_missing(row.get("industry_icb_l3")) else str(row["industry_icb_l3"]).strip()
         icb_key = icb if group_by_icb else ""
-        scope_key = _extract_scope(row, sc_map) if group_by_statement_scope else ""
-        method_key = _extract_method_signature(row) if group_by_method else ""
 
+        scope_val, scope_st = _extract_scope_info(row, sc_map)
+        if group_by_statement_scope and require_statement_scope and scope_st != "ok":
+            reason = (
+                "Thiếu thông tin phạm vi BCTC (statement_scope); không tính benchmark khi chưa xác định consolidated hay separate"
+                if scope_st == "missing"
+                else f"Phạm vi BCTC không hợp lệ (statement_scope={scope_val!r}); không đưa vào tập benchmark"
+            )
+            missing_scope_groups[(yr, icb_key, metric, unit)] = reason
+            continue
+
+        if allowed_peers is not None and cid_upper not in allowed_peers:
+            continue
+        if _is_excluded_from_benchmark(row):
+            continue
+        if (cid_upper, yr, metric) in conflicting_keys:
+            continue
+
+        scope_key = scope_val if group_by_statement_scope else ""
+        method_key = _extract_method_signature(row) if group_by_method else ""
         gkey = (yr, icb_key, metric, unit, scope_key, method_key)
         val = _to_finite_float(row.get("value"))
         if val is None:
@@ -340,60 +508,72 @@ def apply_industry_benchmark(
         elif not codes:
             icb_warnings[gkey] = "Chưa xác minh mã industry_icb_l3; giữ khóa ICB tạm trống cho mẫu so sánh"
 
-    # Bước 3: Tổng hợp bảng Industry_Benchmark (12 cột)
-    benchmark_rows: List[Dict[str, Any]] = []
+    # Bước 3: Xác định danh sách nhóm hợp lệ (đã xác định scope nếu yêu cầu) và gắn peer_set_id duy nhất
     all_groups: List[Tuple[int, str, str, str, str, str]] = []
     seen_groups: set = set()
+    rows_by_gkey: Dict[Tuple[int, str, str, str, str, str], List[str]] = {}
 
     for row in raw_rows:
         cid = "" if _is_missing(row.get("company_id")) else str(row["company_id"]).strip()
-        if not cid or _is_simulated_company(cid, row):
+        cid_upper = cid.upper()
+        if not cid_upper or _is_simulated_company(cid_upper, row):
             continue
         yr_f = _to_finite_float(row.get("year"))
         if yr_f is None:
             continue
         yr = int(yr_f)
         metric = str(row.get("metric", "")).strip()
-        unit = "" if _is_missing(row.get("unit")) else str(row.get("unit")).strip()
-        icb = "" if _is_missing(row.get("industry_icb_l3")) else str(row.get("industry_icb_l3")).strip()
+        unit = "" if _is_missing(row.get("unit")) else str(row["unit"]).strip()
+        icb = "" if _is_missing(row.get("industry_icb_l3")) else str(row["industry_icb_l3"]).strip()
         icb_key = icb if group_by_icb else ""
-        scope_key = _extract_scope(row, sc_map) if group_by_statement_scope else ""
+
+        scope_val, scope_st = _extract_scope_info(row, sc_map)
+        if group_by_statement_scope and require_statement_scope and scope_st != "ok":
+            continue
+
+        scope_key = scope_val if group_by_statement_scope else ""
         method_key = _extract_method_signature(row) if group_by_method else ""
         gkey = (yr, icb_key, metric, unit, scope_key, method_key)
         if gkey not in seen_groups:
             seen_groups.add(gkey)
             all_groups.append(gkey)
+        rows_by_gkey.setdefault(gkey, [])
+        if cid_upper not in rows_by_gkey[gkey]:
+            rows_by_gkey[gkey].append(cid_upper)
 
-    for gkey in all_groups:
-        yr, icb_key, metric, unit, scope_key, method_key = gkey
-        members = pool.get(gkey, {})
-        vals = [v for v, _ in members.values()]
-        tickers = sorted(orig_cid for _, orig_cid in members.values())
+    group_pid_map = _assign_unique_group_peer_set_ids(
+        all_groups,
+        icb_codes_seen,
+        base_peer_set_id=effective_base_pid,
+        group_by_icb=group_by_icb,
+    )
 
-        stats = compute_peer_stats(
-            vals,
-            inclusive_of_target=inclusive,
-            peer_set_id=peer_set_id,
-        )
-        warn = stats["warning"]
-        if gkey in icb_warnings:
-            warn = _append_warning(warn, icb_warnings[gkey])
+    # Bước 4: Xây dựng bảng Industry_Benchmark (12 cột, cam kết khóa duy nhất)
+    benchmark_rows: List[Dict[str, Any]] = []
+    emitted_bench_keys: set = set()
+    valid_group_triples = {(g[0], g[1], g[2]) for g in all_groups}
 
-        codes = icb_codes_seen.get(gkey, set())
-        icb_out = icb_key if group_by_icb else (next(iter(codes)) if len(codes) == 1 else "")
-        mode_str = "inclusive" if inclusive else "exclusive"
-        src_parts = [f"peer_set={peer_set_id}", f"mode={mode_str}", f"peers={','.join(tickers)}"]
-        if scope_key:
-            src_parts.append(f"scope={scope_key}")
-        if method_key:
-            src_parts.append(method_key)
-
+    def _emit_benchmark_row(
+        *,
+        yr: int,
+        icb_out: str,
+        metric: str,
+        pid_out: str,
+        unit: str,
+        stats: Dict[str, Any],
+        warn: str,
+        src: str,
+    ) -> None:
+        key4 = (yr, icb_out, metric, pid_out)
+        if key4 in emitted_bench_keys:
+            return
+        emitted_bench_keys.add(key4)
         benchmark_rows.append(
             {
                 "year": yr,
                 "industry_icb_l3": icb_out,
                 "metric": metric,
-                "peer_set_id": peer_set_id,
+                "peer_set_id": pid_out,
                 "unit": unit,
                 "industry_median": stats["industry_median"],
                 "industry_q1": stats["industry_q1"],
@@ -401,11 +581,112 @@ def apply_industry_benchmark(
                 "peer_count": int(stats["peer_count"]),
                 "status": stats["status"],
                 "warning": warn,
-                "source": "; ".join(src_parts),
+                "source": src,
             }
         )
 
-    # Bước 4: Điền cột benchmark vào từng dòng Ratio_Results (15 cột)
+    for gkey in all_groups:
+        yr, icb_key, metric, unit, scope_key, method_key = gkey
+        members = pool.get(gkey, {})
+        codes = icb_codes_seen.get(gkey, set())
+        icb_out = icb_key if group_by_icb else (next(iter(codes)) if len(codes) == 1 else "")
+        grp_pid = group_pid_map[gkey]
+
+        if inclusive:
+            vals = [v for v, _ in members.values()]
+            tickers = sorted(orig_cid for _, orig_cid in members.values())
+            stats = compute_peer_stats(
+                vals,
+                inclusive_of_target=True,
+                peer_set_id=grp_pid,
+            )
+            warn = stats["warning"]
+            if policy_warn:
+                warn = _append_warning(warn, policy_warn)
+            if gkey in icb_warnings:
+                warn = _append_warning(warn, icb_warnings[gkey])
+
+            src_parts = [f"peer_set={grp_pid}", "mode=fixed_peer_set", f"peers={','.join(tickers)}"]
+            if scope_key:
+                src_parts.append(f"scope={scope_key}")
+            if method_key:
+                src_parts.append(method_key)
+
+            _emit_benchmark_row(
+                yr=yr,
+                icb_out=icb_out,
+                metric=metric,
+                pid_out=grp_pid,
+                unit=unit,
+                stats=stats,
+                warn=warn,
+                src="; ".join(src_parts),
+            )
+        else:
+            for target_cid in sorted(rows_by_gkey.get(gkey, [])):
+                loo_pid = f"{grp_pid}__LOO_EX_{target_cid}"
+                sub_members = {k: v for k, v in members.items() if k != target_cid}
+                vals = [v for v, _ in sub_members.values()]
+                tickers = sorted(orig_cid for _, orig_cid in sub_members.values())
+                stats = compute_peer_stats(
+                    vals,
+                    inclusive_of_target=False,
+                    peer_set_id=loo_pid,
+                )
+                warn = _append_warning(
+                    stats["warning"],
+                    f"Phương pháp leave-one-out: loại chính doanh nghiệp {target_cid} khỏi tập so sánh",
+                )
+                if policy_warn:
+                    warn = _append_warning(warn, policy_warn)
+                if gkey in icb_warnings:
+                    warn = _append_warning(warn, icb_warnings[gkey])
+
+                src_parts = [
+                    f"peer_set={loo_pid}",
+                    f"mode=leave_one_out(ex={target_cid})",
+                    f"peers={','.join(tickers)}",
+                ]
+                if scope_key:
+                    src_parts.append(f"scope={scope_key}")
+                if method_key:
+                    src_parts.append(method_key)
+
+                _emit_benchmark_row(
+                    yr=yr,
+                    icb_out=icb_out,
+                    metric=metric,
+                    pid_out=loo_pid,
+                    unit=unit,
+                    stats=stats,
+                    warn=warn,
+                    src="; ".join(src_parts),
+                )
+
+    # Nếu có (year, icb, metric) mà TOÀN BỘ bản ghi đều thiếu/sai statement_scope -> ghi nhận rõ status=not_comparable
+    for (yr, icb_key, metric, unit), miss_reason in sorted(missing_scope_groups.items()):
+        if (yr, icb_key, metric) not in valid_group_triples:
+            pid_miss = f"{effective_base_pid}__UNSPECIFIED_SCOPE"
+            warn_m = _append_warning(miss_reason, policy_warn) if policy_warn else miss_reason
+            _emit_benchmark_row(
+                yr=yr,
+                icb_out=icb_key,
+                metric=metric,
+                pid_out=pid_miss,
+                unit=unit,
+                stats={
+                    "industry_median": np.nan,
+                    "industry_q1": np.nan,
+                    "industry_q3": np.nan,
+                    "peer_count": 0,
+                    "status": "not_comparable",
+                    "warning": warn_m,
+                },
+                warn=warn_m,
+                src=f"peer_set={pid_miss}; mode=blocked_missing_scope; peers=",
+            )
+
+    # Bước 5: Điền cột benchmark vào từng dòng Ratio_Results (15 cột)
     enriched_rows: List[Dict[str, Any]] = []
     for row in raw_rows:
         out = {col: row.get(col, "") for col in RATIO_RESULT_COLUMNS}
@@ -419,7 +700,6 @@ def apply_industry_benchmark(
         val_num = _to_finite_float(out["value"])
         out["value"] = np.nan if val_num is None else val_num
 
-        # Dữ liệu mô phỏng SIM_* không bao giờ so sánh với tập ngành thật
         if _is_simulated_company(cid_upper, row):
             out["industry_median"] = np.nan
             out["industry_q1"] = np.nan
@@ -441,27 +721,49 @@ def apply_industry_benchmark(
         unit = "" if _is_missing(out["unit"]) else str(out["unit"]).strip()
         icb = out["industry_icb_l3"]
         icb_key = icb if group_by_icb else ""
-        scope_key = _extract_scope(row, sc_map) if group_by_statement_scope else ""
+
+        scope_val, scope_st = _extract_scope_info(row, sc_map)
+        if group_by_statement_scope and require_statement_scope and scope_st != "ok":
+            out["industry_median"] = np.nan
+            out["industry_q1"] = np.nan
+            out["industry_q3"] = np.nan
+            out["peer_count"] = 0
+            out["peer_set_id"] = ""
+            out["gap"] = np.nan
+            scope_note = (
+                "Thiếu thông tin phạm vi BCTC (statement_scope); không tính benchmark khi chưa xác định consolidated hay separate"
+                if scope_st == "missing"
+                else f"Phạm vi BCTC không hợp lệ (statement_scope={scope_val!r}); tách khỏi tập benchmark"
+            )
+            out["warning"] = _append_warning(out["warning"], scope_note)
+            enriched_rows.append(out)
+            continue
+
+        scope_key = scope_val if group_by_statement_scope else ""
         method_key = _extract_method_signature(row) if group_by_method else ""
         gkey = (yr, icb_key, metric, unit, scope_key, method_key)
 
+        grp_pid = group_pid_map.get(gkey, effective_base_pid)
         members = pool.get(gkey, {})
+
         if inclusive:
+            row_pid = grp_pid
             peer_vals = [v for v, _ in members.values()]
         else:
+            row_pid = f"{grp_pid}__LOO_EX_{cid_upper}"
             peer_vals = [v for k, (v, _) in members.items() if k != cid_upper]
 
         stats = compute_peer_stats(
             peer_vals,
             inclusive_of_target=inclusive,
-            peer_set_id=peer_set_id,
+            peer_set_id=row_pid,
         )
 
         out["industry_median"] = stats["industry_median"]
         out["industry_q1"] = stats["industry_q1"]
         out["industry_q3"] = stats["industry_q3"]
         out["peer_count"] = int(stats["peer_count"])
-        out["peer_set_id"] = peer_set_id if stats["peer_count"] > 0 else ""
+        out["peer_set_id"] = row_pid if stats["peer_count"] > 0 else ""
 
         med_num = _to_finite_float(stats["industry_median"])
         if str(out["status"]).strip() == "ok" and val_num is not None and med_num is not None:
@@ -469,9 +771,25 @@ def apply_industry_benchmark(
         else:
             out["gap"] = np.nan
 
-        # Giữ nguyên status gốc của chỉ tiêu DN; chỉ nối thêm cảnh báo benchmark
         if stats["warning"]:
             out["warning"] = _append_warning(out["warning"], stats["warning"])
+        if not inclusive:
+            out["warning"] = _append_warning(
+                out["warning"],
+                f"Phương pháp leave-one-out: loại chính doanh nghiệp {cid_upper} khỏi tập so sánh ({row_pid})",
+            )
+        if policy_warn:
+            out["warning"] = _append_warning(out["warning"], policy_warn)
+        if allowed_peers is not None and cid_upper not in allowed_peers:
+            out["warning"] = _append_warning(
+                out["warning"],
+                f"Doanh nghiệp {cid_upper} không thuộc danh sách mẫu cố định {row_pid} (không được đưa vào tính trung vị mẫu)",
+            )
+        if (cid_upper, yr, metric) in conflicting_keys:
+            out["warning"] = _append_warning(
+                out["warning"],
+                f"Phát hiện trùng khóa có giá trị xung đột ({cid_upper}, {yr}, {metric}); loại khỏi tập tính trung vị",
+            )
         if gkey in icb_warnings:
             out["warning"] = _append_warning(out["warning"], icb_warnings[gkey])
 
@@ -489,23 +807,10 @@ def run_industry_benchmark(
     group_by_icb: bool = False,
     group_by_statement_scope: bool = True,
     group_by_method: bool = True,
+    require_statement_scope: bool = True,
     financials_df: Optional[pd.DataFrame] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Giao diện DataFrame chuẩn để so sánh trung vị mẫu / cùng ngành.
-
-    Tham số:
-    - ratio_results_df: DataFrame (15 cột `Ratio_Results`) hoặc danh sách dict kết quả từ các script chỉ tiêu.
-    - peer_set_id: mã tập so sánh (`GROUP_5_LOGISTICS` cho mẫu 5 DN gồm TMS; `GROUP_4_LOGISTICS_EX_TMS` cho mẫu 4 DN loại TMS).
-    - peer_companies: danh sách mã DN trong mẫu so sánh (mặc định dùng toàn bộ mã thật hợp lệ trong dữ liệu).
-    - inclusive: True để gồm cả DN mục tiêu trong tập tính; False để loại DN mục tiêu khỏi mẫu của chính nó.
-    - group_by_icb: False (mặc định cho mẫu cố định 5 DN khi ICB có thể tạm trống); True nếu tách theo mã ICB đã xác minh.
-    - group_by_statement_scope: True để chỉ so các dòng cùng phạm vi BCTC (`consolidated` vs `separate`).
-    - group_by_method: True để tách theo `base_year`, `method` (`proxy`/`credit`), `timing` (`retrospective`/`point_in_time`).
-    - financials_df: DataFrame `Financials` (tùy chọn) để tra cứu `statement_scope` theo `(company_id, year)`.
-
-    Trả về:
-    - Tuple `(enriched_ratio_results_df, industry_benchmark_df)` với đúng thứ tự 15 cột và 12 cột chuẩn.
-    """
+    """Giao diện DataFrame chuẩn để so sánh trung vị mẫu / cùng ngành."""
     if isinstance(ratio_results_df, pd.DataFrame):
         if ratio_results_df.empty:
             return pd.DataFrame(columns=RATIO_RESULT_COLUMNS), pd.DataFrame(columns=INDUSTRY_BENCHMARK_COLUMNS)
@@ -532,6 +837,7 @@ def run_industry_benchmark(
         group_by_icb=group_by_icb,
         group_by_statement_scope=group_by_statement_scope,
         group_by_method=group_by_method,
+        require_statement_scope=require_statement_scope,
         scope_lookup=scope_lookup,
     )
 
@@ -547,28 +853,34 @@ def run_group5_vs_group4_benchmark(
     peer_tickers: Sequence[str] = DEFAULT_GROUP_5_TICKERS,
     financials_df: Optional[pd.DataFrame] = None,
 ) -> Dict[str, pd.DataFrame]:
-    """Chạy song song hai tập so sánh chuẩn của dự án IS61A để phân biệt rõ:
-    - `GROUP_5_LOGISTICS`: mẫu 5 DN (gồm cả `target_company`, mặc định TMS).
-    - `GROUP_4_LOGISTICS_EX_TMS`: mẫu 4 DN đối chiếu (loại `target_company`).
+    """Chạy song song hai tập so sánh CỐ ĐỊNH chuẩn của dự án IS61A:
+    - `GROUP_5_LOGISTICS`: mẫu cố định 5 DN (gồm cả `target_company`, mặc định TMS; `peer_count = 5`).
+    - `GROUP_4_LOGISTICS_EX_TMS`: mẫu cố định 4 DN đối chiếu (loại `target_company`, mặc định gồm
+      GMD, VSC, PVT, HAH; giữ cố định tập 4 DN cho mọi kết quả với `peer_count = 4`).
     """
     target_upper = str(target_company).strip().upper()
-    tickers_5 = [str(t).strip().upper() for t in peer_tickers]
-    tickers_4 = [t for t in tickers_5 if t != target_upper]
+    tickers_5 = tuple(str(t).strip().upper() for t in peer_tickers)
+    tickers_4 = tuple(t for t in tickers_5 if t != target_upper)
 
-    excl_id = EXCLUSIVE_PEER_SET_ID if target_upper == "TMS" else f"GROUP_4_LOGISTICS_EX_{target_upper}"
+    pid_5 = DEFAULT_PEER_SET_ID if set(tickers_5) == set(DEFAULT_GROUP_5_TICKERS) else CUSTOM_PEER_SET_ID
+    pid_4 = (
+        EXCLUSIVE_PEER_SET_ID
+        if (target_upper == "TMS" and set(tickers_4) == set(DEFAULT_GROUP_4_EX_TMS_TICKERS))
+        else f"GROUP_{len(tickers_4)}_LOGISTICS_EX_{target_upper}"
+    )
 
     res_5, bench_5 = run_industry_benchmark(
         ratio_results_df,
-        peer_set_id=DEFAULT_PEER_SET_ID,
+        peer_set_id=pid_5,
         peer_companies=tickers_5,
         inclusive=True,
         financials_df=financials_df,
     )
     res_4, bench_4 = run_industry_benchmark(
         ratio_results_df,
-        peer_set_id=excl_id,
+        peer_set_id=pid_4,
         peer_companies=tickers_4,
-        inclusive=False,
+        inclusive=True,
         financials_df=financials_df,
     )
     return {
@@ -589,5 +901,7 @@ if __name__ == "__main__":
         {"company_id": "HAH", "year": 2025, "industry_icb_l3": "502060", "metric": "ROE", "value": 0.20, "unit": "ratio", "status": "ok", "warning": "", "source": "SIM_BENCH; scope=consolidated"},
     ])
     bundle = run_group5_vs_group4_benchmark(demo_df, target_company="TMS")
-    print("=== Combined Benchmark (5 DN vs 4 DN ex-TMS) ===")
+    print("=== Combined Benchmark (5 DN vs 4 DN fixed ex-TMS) ===")
     print(bundle["benchmark_combined"][["peer_set_id", "peer_count", "industry_q1", "industry_median", "industry_q3", "status"]].to_string(index=False))
+    print("\n=== Ratio_Results (4 DN fixed ex-TMS: ALL 5 companies have peer_count=4) ===")
+    print(bundle["ratio_results_4dn_ex_target"][["company_id", "value", "industry_median", "peer_count", "peer_set_id", "gap"]].to_string(index=False))
