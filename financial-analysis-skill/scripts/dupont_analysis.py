@@ -1,3 +1,4 @@
+
 """
 Phân tích DuPont 3 yếu tố toàn doanh nghiệp (IS61A).
 Tuân thủ references/dupont_analysis.md, references/financial_formulas.md (mục B.8, D.4)
