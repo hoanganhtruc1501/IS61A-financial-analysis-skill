@@ -60,7 +60,7 @@
 
 ### 6.1. Cài đặt thư viện Python
 
-Đảm bảo đã cài Python 3.9+ và chạy từ thư mục `financial-analysis-skill/`:
+Đảm bảo đã cài **Python 3.10+** (phù hợp với cú pháp kiểu dữ liệu như `str | Path` trong `scripts/validate_data.py`) và chạy từ thư mục `financial-analysis-skill/`:
 
 ```bash
 pip install pandas openpyxl
