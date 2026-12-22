@@ -5,6 +5,11 @@ Triển khai đúng đặc tả tại:
 - references/data_dictionary.md (sheet Market_Monthly)
 - QUY TRÌNH PHÂN CÔNG VÀ TRIỂN KHAI FINANCIAL ANALYSIS SKILL
 
+Thư viện bắt buộc (đồng bộ với requirements.txt do nhóm trưởng quản lý):
+- pandas, numpy, scipy, statsmodels, openpyxl
+Cài đặt nhanh:
+    pip install pandas numpy scipy statsmodels openpyxl
+
 Đầu vào:
 - `market_monthly_df` (pandas.DataFrame từ ValidationResult.sheets["Market_Monthly"] hoặc tương đương).
 
@@ -19,10 +24,24 @@ Triển khai đúng đặc tả tại:
 7. `capm_cost_of_equity` (CAPM_Cost_of_Equity)
 + `exclusion_log`        (CAPM_Exclusion_Log)
 + `model_metadata`       (CAPM_Metadata — gồm F-stat, F-p-value, VIF, phiên bản thư viện, cấu hình)
+
+Cập nhật theo review kỹ thuật:
+1. Khai báo rõ danh sách thư viện bắt buộc (`REQUIRED_PACKAGES`) và kiểm tra phụ thuộc tường minh
+   (`statsmodels`, `scipy`, `pandas`, `numpy`, `openpyxl`) kèm hướng dẫn cài đặt rõ ràng khi thiếu.
+2. Xử lý triệt để dữ liệu thị trường không nhất quán giữa các doanh nghiệp trong cùng tháng
+   (`market_return`, `risk_free_rate`, `market_index_id`): không đưa tháng xung đột vào hồi quy,
+   ghi nhật ký chi tiết nguồn xung đột để xác minh và mặc định đánh dấu `not_comparable` đối với
+   các doanh nghiệp/so sánh bị ảnh hưởng cho tới khi xung đột được giải quyết.
+3. Kiểm tra trực tiếp `price_date` hợp lệ và khớp `YYYY-MM` với `period_month` (đồng bộ validator)
+   trước khi dùng `adjusted_close` tính lợi suất tháng hiện tại hoặc tháng kế tiếp.
+4. Tích hợp bộ tự kiểm thử đầy đủ (`run_self_tests()`) bao phủ toàn bộ 8 ca bắt buộc (35/36/60
+   quan sát, beta âm, phương sai thị trường = 0, thiếu ERP/Rf, tập tháng chung < 36, Ke = 11,2%)
+   cùng các ca xung đột thị trường và lệch `price_date`.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import re
 from dataclasses import dataclass, field
@@ -31,19 +50,37 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-import statsmodels
-import statsmodels.api as sm
-from statsmodels.stats.diagnostic import (
-    acorr_breusch_godfrey,
-    acorr_ljungbox,
-    het_breuschpagan,
+
+REQUIRED_PACKAGES: Tuple[str, ...] = (
+    "pandas",
+    "numpy",
+    "scipy",
+    "statsmodels",
+    "openpyxl",
 )
-from statsmodels.stats.stattools import durbin_watson
+
+try:
+    import statsmodels
+    import statsmodels.api as sm
+    from statsmodels.stats.diagnostic import (
+        acorr_breusch_godfrey,
+        acorr_ljungbox,
+        het_breuschpagan,
+    )
+    from statsmodels.stats.stattools import durbin_watson
+except ModuleNotFoundError as _exc:  # pragma: no cover
+    _missing_mod = getattr(_exc, "name", "statsmodels")
+    raise ModuleNotFoundError(
+        f"Thiếu thư viện bắt buộc '{_missing_mod}' để chạy scripts/capm_analysis.py. "
+        f"Vui lòng cài đặt đầy đủ phụ thuộc: pip install {' '.join(REQUIRED_PACKAGES)} "
+        "(hoặc pip install -r requirements.txt sau khi nhóm trưởng cập nhật requirements.txt)."
+    ) from _exc
 
 PERIOD_MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 DEFAULT_GROUP_5_TICKERS: Tuple[str, ...] = ("GMD", "VSC", "TMS", "PVT", "HAH")
 DEFAULT_PEER_SET_ID = "GROUP_5_LOGISTICS"
 EXCLUSIVE_PEER_SET_ID = "GROUP_4_LOGISTICS_EX_TMS"
+VALID_CONFLICT_POLICIES = {"not_comparable", "exclude_month"}
 
 CAPM_INPUT_COLS = [
     "company_id", "period_month", "stock_return", "market_return",
@@ -80,6 +117,24 @@ CAPM_METADATA_COLS = [
     "f_stat", "f_pvalue", "vif", "selected_covariance", "rf_conversion",
     "hac_maxlags", "alpha_sig", "status", "warning",
 ]
+
+
+def check_required_dependencies() -> Dict[str, str]:
+    """Kiểm tra trạng thái các thư viện bắt buộc cho CAPM và xuất Excel."""
+    versions: Dict[str, str] = {}
+    missing: List[str] = []
+    for pkg in REQUIRED_PACKAGES:
+        if importlib.util.find_spec(pkg) is None:
+            missing.append(pkg)
+        else:
+            mod = __import__(pkg)
+            versions[pkg] = str(getattr(mod, "__version__", "installed"))
+    if missing:
+        raise ModuleNotFoundError(
+            f"Thiếu thư viện bắt buộc: {', '.join(missing)}. "
+            f"Cài đặt bằng lệnh: pip install {' '.join(REQUIRED_PACKAGES)}"
+        )
+    return versions
 
 
 @dataclass
@@ -161,6 +216,18 @@ def _parse_rate_or_number(val: Any, *, allow_percent_str: bool = True) -> Tuple[
     return None, "invalid_input"
 
 
+def _parse_date_str(val: Any) -> Tuple[Optional[str], str]:
+    """Chuẩn hóa `price_date` sang 'YYYY-MM-DD' (đồng bộ với scripts/validate_data.py)."""
+    if _is_blank(val):
+        return None, "missing_input"
+    if isinstance(val, bool):
+        return None, "invalid_input"
+    ts = pd.to_datetime(val, errors="coerce")
+    if pd.isna(ts):
+        return None, "invalid_input"
+    return ts.strftime("%Y-%m-%d"), "ok"
+
+
 def _prev_calendar_month(ym: str) -> Optional[str]:
     m = PERIOD_MONTH_RE.match(ym)
     if not m:
@@ -211,29 +278,56 @@ def preprocess_market_monthly(
     start_month: str = "2021-01",
     end_month: str = "2025-12",
     recompute_return_from_price: bool = True,
-) -> Tuple[pd.DataFrame, pd.DataFrame, List[str]]:
-    """Tiền xử lý bảng `Market_Monthly` theo đúng Mục 3 của `regression_guidelines.md`.
+    require_price_date: bool = False,
+    market_consistency_tol: float = 1e-6,
+    conflict_policy: str = "not_comparable",
+) -> Tuple[pd.DataFrame, pd.DataFrame, List[str], Dict[str, Any]]:
+    """Tiền xử lý bảng `Market_Monthly` theo đúng Mục 2 & 3 của `regression_guidelines.md`.
 
-    Quy tắc:
-    1. Sắp xếp theo (company_id, period_month); chặn trùng khóa, tháng sai định dạng, giá <= 0.
-    2. Tính lợi suất đơn `Ri_t = P_t / P_(t-1) - 1` CHỈ khi tháng liền trước `t-1` tồn tại và hợp lệ;
-       không forward-fill qua tháng thiếu.
-    3. Loại mốc `anchor_month` (`2020-12`) khỏi mẫu hồi quy (chỉ dùng làm giá mốc tính `2021-01`).
-    4. Quy đổi `risk_free_rate_annual` sang `risk_free_rate` theo một phương pháp duy nhất.
-    5. Kiểm tra xung đột `market_return` / `risk_free_rate` giữa các mã trong cùng một tháng.
-    6. Ghép nội (inner join) các tháng đủ cả 3 tỷ suất hợp lệ, ghi nhật ký toàn bộ dòng bị loại.
+    Quy tắc bắt buộc:
+    1. Chặn trùng khóa `(company_id, period_month)` chưa được giải quyết (loại toàn bộ bản ghi trùng,
+       không tự chọn bản ghi đầu tiên).
+    2. Kiểm tra trực tiếp `price_date` hợp lệ và khớp tháng `YYYY-MM` với `period_month` trước khi
+       sử dụng `adjusted_close` tính lợi suất cho kỳ hiện tại hoặc kỳ kế tiếp (`t+1`).
+    3. Tính lợi suất đơn `Ri_t = P_t / P_(t-1) - 1` CHỈ khi tháng liền trước `t-1` tồn tại và hợp lệ;
+       không forward-fill qua tháng trống. Loại mốc `anchor_month` (`2020-12`) khỏi mẫu hồi quy.
+    4. Kiểm tra nhất quán dữ liệu thị trường theo từng `period_month` giữa các doanh nghiệp:
+       `market_return`, `risk_free_rate` (và `risk_free_rate_annual`) và `market_index_id`.
+       - Mọi tháng có xung đột thị trường đều bị loại khỏi `CAPM_Input` và ghi đầy đủ nguồn xung đột
+         trong `CAPM_Exclusion_Log`.
+       - Với `conflict_policy="not_comparable"` (mặc định): đánh dấu `not_comparable` cho toàn bộ
+         doanh nghiệp bị ảnh hưởng bởi xung đột thị trường chưa giải quyết để không hồi quy trên dữ liệu mâu thuẫn.
+       - Với `conflict_policy="exclude_month"`: chỉ loại các tháng xung đột và hồi quy trên các tháng sạch còn lại.
+    5. Kiểm tra nhất quán `market_index_id` trên toàn mẫu so sánh (nếu khác chỉ số thị trường giữa các DN ->
+       đánh dấu `CAPM_Comparison` là `not_comparable`).
     """
+    if conflict_policy not in VALID_CONFLICT_POLICIES:
+        raise ValueError(f"conflict_policy không hợp lệ: {conflict_policy!r}. Chỉ nhận {VALID_CONFLICT_POLICIES}.")
+
     exclusions: List[Dict[str, Any]] = []
     global_warnings: List[str] = []
+    quality_info: Dict[str, Any] = {
+        "conflicting_months": {},          # period_month -> list of conflict descriptions
+        "company_conflict_reasons": {},    # company_id -> list of conflict messages
+        "company_index_ids": {},           # company_id -> sorted list of market_index_id
+        "sample_index_ids": [],            # sorted unique market_index_id across sample
+        "conflict_policy": conflict_policy,
+    }
 
     if market_monthly_df is None or market_monthly_df.empty:
-        return pd.DataFrame(columns=CAPM_INPUT_COLS), pd.DataFrame(columns=CAPM_EXCLUSION_COLS), global_warnings
+        return (
+            pd.DataFrame(columns=CAPM_INPUT_COLS),
+            pd.DataFrame(columns=CAPM_EXCLUSION_COLS),
+            global_warnings,
+            quality_info,
+        )
 
     df = market_monthly_df.copy()
-    valid_records: List[Dict[str, Any]] = []
-    seen_keys: set = set()
 
-    # Bước 1: Kiểm tra khóa, định dạng tháng, trùng khóa và parse số liệu
+    # Bước 1: Kiểm tra định dạng khóa và phát hiện khóa trùng (CHẶN toàn bộ bản ghi trùng)
+    prelim_rows: List[Dict[str, Any]] = []
+    key_counts: Dict[Tuple[str, str], int] = {}
+
     for idx, row in df.iterrows():
         cid = "" if _is_blank(row.get("company_id")) else str(row["company_id"]).strip().upper()
         pm = "" if _is_blank(row.get("period_month")) else str(row["period_month"]).strip()
@@ -256,36 +350,86 @@ def preprocess_market_monthly(
             })
             continue
 
-        if (cid, pm) in seen_keys:
+        key_counts[(cid, pm)] = key_counts.get((cid, pm), 0) + 1
+        prelim_rows.append({"_idx": idx, "_cid": cid, "_pm": pm, "_row": row})
+
+    dup_keys = {k for k, cnt in key_counts.items() if cnt > 1}
+    valid_records: List[Dict[str, Any]] = []
+
+    for item in prelim_rows:
+        cid = item["_cid"]
+        pm = item["_pm"]
+        row = item["_row"]
+        src = "" if _is_blank(row.get("source")) else str(row["source"]).strip()
+
+        if (cid, pm) in dup_keys:
             exclusions.append({
                 "company_id": cid,
                 "period_month": pm,
                 "reason": "duplicate_key",
-                "raw_detail": f"Trùng khóa ({cid}, {pm}); loại bản ghi lặp",
+                "raw_detail": (
+                    f"Trùng khóa chưa giải quyết ({cid}, {pm}) ({key_counts[(cid, pm)]} bản ghi, "
+                    f"source={src or 'N/A'}); chặn sử dụng thay vì tự chọn bản ghi đầu tiên"
+                ),
             })
             continue
-        seen_keys.add((cid, pm))
+
+        # Kiểm tra trực tiếp price_date khớp với period_month (Lỗi 3)
+        raw_pdate = row.get("price_date") if "price_date" in row.index else None
+        pdate_norm, pdate_st = _parse_date_str(raw_pdate)
+        pdate_issue: Optional[str] = None
+        pdate_detail = ""
+
+        if pdate_st == "invalid_input":
+            pdate_issue = "invalid_price_date"
+            pdate_detail = f"price_date không hợp lệ: {raw_pdate!r} (kỳ vọng YYYY-MM-DD thuộc tháng {pm})"
+        elif pdate_st == "ok" and pdate_norm is not None:
+            if not pdate_norm.startswith(pm):
+                pdate_issue = "price_date_month_mismatch"
+                pdate_detail = (
+                    f"price_date={pdate_norm} không khớp tháng period_month={pm}; "
+                    "chặn dùng giá cổ phiếu này để tính lợi suất"
+                )
+        elif require_price_date:
+            pdate_issue = "missing_price_date"
+            pdate_detail = f"Thiếu price_date bắt buộc cho kỳ {pm}"
 
         adj_val, adj_st = _parse_rate_or_number(row.get("adjusted_close"), allow_percent_str=False)
         if adj_st == "ok" and adj_val is not None and adj_val <= 0:
             adj_val, adj_st = None, "invalid_input"
+
+        # Nếu price_date lỗi hoặc lệch tháng -> vô hiệu hóa adjusted_close để không làm sai lợi suất kỳ hiện tại và kỳ t+1
+        if pdate_issue is not None:
+            exclusions.append({
+                "company_id": cid,
+                "period_month": pm,
+                "reason": pdate_issue,
+                "raw_detail": pdate_detail,
+            })
+            if pm == anchor_month:
+                global_warnings.append(f"{cid} {pm} (mốc): {pdate_detail}")
+            continue
+
+        if pdate_st == "missing_input" and adj_st == "ok":
+            global_warnings.append(
+                f"{cid} {pm}: có adjusted_close nhưng trống price_date (khuyến nghị bổ sung ngày giao dịch thực tế)"
+            )
 
         sr_val, sr_st = _parse_rate_or_number(row.get("stock_return"), allow_percent_str=True)
         mr_val, mr_st = _parse_rate_or_number(row.get("market_return"), allow_percent_str=True)
         rfa_val, rfa_st = _parse_rate_or_number(row.get("risk_free_rate_annual"), allow_percent_str=True)
         rf_val, rf_st = _parse_rate_or_number(row.get("risk_free_rate"), allow_percent_str=True)
 
-        # Nếu thiếu rf tháng nhưng có rf năm hợp lệ -> chuyển đổi theo phương pháp đã chốt
         if rf_st == "missing_input" and rfa_st == "ok" and rfa_val is not None:
             rf_conv, conv_st = convert_annual_rf_to_monthly(rfa_val, method=rf_conversion)
             rf_val, rf_st = rf_conv, conv_st
 
-        src = "" if _is_blank(row.get("source")) else str(row["source"]).strip()
         mkt_id = "" if _is_blank(row.get("market_index_id")) else str(row["market_index_id"]).strip()
 
         valid_records.append({
             "company_id": cid,
             "period_month": pm,
+            "price_date": pdate_norm or "",
             "adjusted_close": adj_val,
             "adj_status": adj_st,
             "stock_return_raw": sr_val,
@@ -294,29 +438,97 @@ def preprocess_market_monthly(
             "market_return": mr_val,
             "mr_status": mr_st,
             "risk_free_rate_annual": rfa_val,
+            "rfa_status": rfa_st,
             "risk_free_rate": rf_val,
             "rf_status": rf_st,
             "source": src,
         })
 
     if not valid_records:
-        return pd.DataFrame(columns=CAPM_INPUT_COLS), pd.DataFrame(exclusions, columns=CAPM_EXCLUSION_COLS), global_warnings
+        return (
+            pd.DataFrame(columns=CAPM_INPUT_COLS),
+            pd.DataFrame(exclusions, columns=CAPM_EXCLUSION_COLS),
+            global_warnings,
+            quality_info,
+        )
 
     clean_df = pd.DataFrame(valid_records).sort_values(["company_id", "period_month"]).reset_index(drop=True)
 
-    # Kiểm tra xung đột market_return / risk_free_rate giữa các DN trong cùng một tháng
-    for pm, grp in clean_df.groupby("period_month"):
-        mrs = [v for v in grp["market_return"].dropna().unique()]
-        if len(mrs) > 1 and (max(mrs) - min(mrs)) > 1e-6:
-            global_warnings.append(f"Tháng {pm}: xung đột market_return giữa các mã ({min(mrs):.6f} vs {max(mrs):.6f})")
-        rfs = [v for v in grp["risk_free_rate"].dropna().unique()]
-        if len(rfs) > 1 and (max(rfs) - min(rfs)) > 1e-6:
-            global_warnings.append(f"Tháng {pm}: xung đột risk_free_rate giữa các mã ({min(rfs):.6f} vs {max(rfs):.6f})")
-        idxs = [x for x in grp["market_index_id"].unique() if x]
-        if len(idxs) > 1:
-            global_warnings.append(f"Tháng {pm}: sử dụng nhiều market_index_id khác nhau ({idxs})")
+    # Bước 2: Kiểm tra nhất quán dữ liệu thị trường giữa các doanh nghiệp trong cùng tháng (Lỗi 2)
+    in_window_df = clean_df[(clean_df["period_month"] >= start_month) & (clean_df["period_month"] <= end_month)]
+    conflicting_months: Dict[str, List[str]] = {}
+    company_conflict_reasons: Dict[str, List[str]] = {}
 
-    # Bước 2: Tính lợi suất đơn từ giá liền tháng, loại anchor_month và inner join đủ 3 tỷ suất
+    for pm, grp in in_window_df.groupby("period_month"):
+        month_conflicts: List[str] = []
+
+        # 2a. Xung đột market_return trong cùng tháng
+        mr_valid = grp[grp["mr_status"] == "ok"]
+        if not mr_valid.empty:
+            mr_vals = mr_valid["market_return"].astype(float).tolist()
+            if (max(mr_vals) - min(mr_vals)) > market_consistency_tol:
+                detail_pairs = [
+                    f"{r['company_id']}={float(r['market_return']):.6f} (src={r['source'] or 'N/A'})"
+                    for _, r in mr_valid.iterrows()
+                ]
+                month_conflicts.append(
+                    f"Xung đột market_return tại {pm}: {', '.join(detail_pairs)}"
+                )
+
+        # 2b. Xung đột risk_free_rate trong cùng tháng
+        rf_valid = grp[grp["rf_status"] == "ok"]
+        if not rf_valid.empty:
+            rf_vals = rf_valid["risk_free_rate"].astype(float).tolist()
+            if (max(rf_vals) - min(rf_vals)) > market_consistency_tol:
+                detail_pairs = [
+                    f"{r['company_id']}={float(r['risk_free_rate']):.6f} (src={r['source'] or 'N/A'})"
+                    for _, r in rf_valid.iterrows()
+                ]
+                month_conflicts.append(
+                    f"Xung đột risk_free_rate tại {pm}: {', '.join(detail_pairs)}"
+                )
+
+        # 2c. Xung đột market_index_id trong cùng tháng (so sánh không phân biệt hoa thường)
+        idx_map: Dict[str, str] = {}
+        for _, r in grp.iterrows():
+            raw_idx = str(r["market_index_id"]).strip()
+            if raw_idx:
+                idx_map[raw_idx.upper()] = raw_idx
+        if len(idx_map) > 1:
+            detail_pairs = [
+                f"{r['company_id']}={r['market_index_id']} (src={r['source'] or 'N/A'})"
+                for _, r in grp.iterrows()
+                if str(r["market_index_id"]).strip()
+            ]
+            month_conflicts.append(
+                f"Xung đột market_index_id tại {pm}: {', '.join(detail_pairs)}"
+            )
+
+        if month_conflicts:
+            conflicting_months[str(pm)] = month_conflicts
+            for msg in month_conflicts:
+                global_warnings.append(msg)
+            for c_aff in grp["company_id"].unique():
+                company_conflict_reasons.setdefault(str(c_aff), []).extend(month_conflicts)
+
+    # Ghi nhận market_index_id theo từng công ty trên toàn cửa sổ mẫu để kiểm tra tính so sánh chéo
+    company_index_ids: Dict[str, List[str]] = {}
+    all_sample_indices: set = set()
+    for cid, grp in in_window_df.groupby("company_id", sort=True):
+        c_idxs = sorted({str(v).strip().upper() for v in grp["market_index_id"].tolist() if str(v).strip()})
+        company_index_ids[str(cid)] = c_idxs
+        all_sample_indices.update(c_idxs)
+        if len(c_idxs) > 1:
+            msg = f"{cid}: sử dụng nhiều market_index_id khác nhau qua các tháng ({', '.join(c_idxs)})"
+            global_warnings.append(msg)
+            company_conflict_reasons.setdefault(str(cid), []).append(msg)
+
+    quality_info["conflicting_months"] = conflicting_months
+    quality_info["company_conflict_reasons"] = company_conflict_reasons
+    quality_info["company_index_ids"] = company_index_ids
+    quality_info["sample_index_ids"] = sorted(all_sample_indices)
+
+    # Bước 3: Tính lợi suất đơn từ giá liền tháng, loại anchor_month & tháng xung đột, inner join đủ 3 tỷ suất
     input_rows: List[Dict[str, Any]] = []
 
     for cid, grp in clean_df.groupby("company_id", sort=True):
@@ -328,7 +540,6 @@ def preprocess_market_monthly(
         for _, r in grp.iterrows():
             pm = str(r["period_month"])
 
-            # Loại tháng mốc (ví dụ 2020-12) hoặc ngoài cửa sổ phân tích
             if pm == anchor_month:
                 exclusions.append({
                     "company_id": cid,
@@ -347,13 +558,25 @@ def preprocess_market_monthly(
                 })
                 continue
 
-            # Xác định stock_return (ưu tiên tính lại từ giá liền tháng nếu có theo mục 2 & 3)
+            # Chặn mọi tháng có xung đột dữ liệu thị trường giữa các doanh nghiệp (Lỗi 2)
+            if pm in conflicting_months:
+                exclusions.append({
+                    "company_id": cid,
+                    "period_month": pm,
+                    "reason": "inconsistent_market_data",
+                    "raw_detail": "; ".join(conflicting_months[pm]),
+                })
+                continue
+
             sr_final: Optional[float] = None
             sr_err_reason: Optional[str] = None
             prev_pm = _prev_calendar_month(pm)
 
             p_curr, p_curr_st = price_by_month.get(pm, (None, "missing_input"))
-            p_prev, p_prev_st = price_by_month.get(prev_pm, (None, "missing_input")) if prev_pm else (None, "missing_input")
+            p_prev, p_prev_st = (
+                price_by_month.get(prev_pm, (None, "missing_input"))
+                if prev_pm else (None, "missing_input")
+            )
 
             if recompute_return_from_price and p_curr_st == "ok" and p_prev_st == "ok" and p_curr is not None and p_prev is not None:
                 sr_final = (p_curr / p_prev) - 1.0
@@ -363,7 +586,6 @@ def preprocess_market_monthly(
                             f"{cid} {pm}: lợi suất tính lại từ adjusted_close ({sr_final:.6f}) khác stock_return gốc ({float(r['stock_return_raw']):.6f})"
                         )
             elif r["sr_status"] == "ok" and r["stock_return_raw"] is not None:
-                # Chỉ chấp nhận stock_return có sẵn nếu không bị lỗi giá <= 0 ở chính tháng đó
                 if p_curr_st == "invalid_input":
                     sr_err_reason = "invalid_adjusted_close"
                 else:
@@ -420,7 +642,46 @@ def preprocess_market_monthly(
 
     df_input = pd.DataFrame(input_rows, columns=CAPM_INPUT_COLS)
     df_excl = pd.DataFrame(exclusions, columns=CAPM_EXCLUSION_COLS)
-    return df_input, df_excl, global_warnings
+    return df_input, df_excl, global_warnings, quality_info
+
+
+def _build_na_company_outputs(
+    cid: str,
+    n_obs: int,
+    n_before: int,
+    start_m: str,
+    end_m: str,
+    status: str,
+    warning: str,
+    *,
+    rf_conversion: str,
+    hac_maxlags: int,
+    alpha_sig: float,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any], None]:
+    reg_rows = [
+        {
+            "company_id": cid, "term": term, "coefficient": np.nan, "std_error": np.nan,
+            "t_stat": np.nan, "p_value": np.nan, "ci_low": np.nan, "ci_high": np.nan,
+            "covariance": "OLS", "r_squared": np.nan, "adj_r_squared": np.nan,
+            "n_obs": int(n_obs), "start_month": start_m, "end_month": end_m,
+            "status": status, "warning": warning,
+        }
+        for term in ("alpha", "beta")
+    ]
+    diag_rows = [
+        {
+            "company_id": cid, "test": "Model_Estimation", "statistic": np.nan,
+            "p_value": np.nan, "lag": pd.NA, "null_hypothesis": "N/A",
+            "conclusion": warning, "status": status,
+        }
+    ]
+    meta = {
+        "company_id": cid, "n_before_filter": int(n_before), "n_after_filter": int(n_obs),
+        "start_month": start_m, "end_month": end_m, "f_stat": np.nan, "f_pvalue": np.nan,
+        "vif": np.nan, "selected_covariance": "", "rf_conversion": rf_conversion,
+        "hac_maxlags": hac_maxlags, "alpha_sig": alpha_sig, "status": status, "warning": warning,
+    }
+    return reg_rows, diag_rows, meta, None
 
 
 def _fit_single_company_capm(
@@ -432,56 +693,45 @@ def _fit_single_company_capm(
     hac_maxlags: int = 3,
     n_before: int = 0,
     rf_conversion: str = "effective",
+    extra_warnings: Optional[Sequence[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any], Optional[Dict[str, Any]]]:
     """Ước lượng OLS có intercept, chạy kiểm định giả định và chọn covariance vững cho 1 công ty."""
     n = len(df_c)
     start_m = str(df_c["period_month"].min()) if n > 0 else ""
     end_m = str(df_c["period_month"].max()) if n > 0 else ""
 
-    def _na_rows(status: str, warning: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any], None]:
-        reg_rows = [
-            {
-                "company_id": cid, "term": term, "coefficient": np.nan, "std_error": np.nan,
-                "t_stat": np.nan, "p_value": np.nan, "ci_low": np.nan, "ci_high": np.nan,
-                "covariance": "OLS", "r_squared": np.nan, "adj_r_squared": np.nan,
-                "n_obs": n, "start_month": start_m, "end_month": end_m,
-                "status": status, "warning": warning,
-            }
-            for term in ("alpha", "beta")
-        ]
-        diag_rows = [
-            {
-                "company_id": cid, "test": "Model_Estimation", "statistic": np.nan,
-                "p_value": np.nan, "lag": pd.NA, "null_hypothesis": "N/A",
-                "conclusion": warning, "status": status,
-            }
-        ]
-        meta = {
-            "company_id": cid, "n_before_filter": n_before, "n_after_filter": n,
-            "start_month": start_m, "end_month": end_m, "f_stat": np.nan, "f_pvalue": np.nan,
-            "vif": np.nan, "selected_covariance": "", "rf_conversion": rf_conversion,
-            "hac_maxlags": hac_maxlags, "alpha_sig": alpha_sig, "status": status, "warning": warning,
-        }
-        return reg_rows, diag_rows, meta, None
-
     if n < min_obs:
-        return _na_rows("missing_input", f"Không đủ cỡ mẫu tối thiểu (n={n} < {min_obs})")
+        warn = f"Không đủ cỡ mẫu tối thiểu (n={n} < {min_obs})"
+        if extra_warnings:
+            warn = f"{warn}; {'; '.join(extra_warnings)}"
+        return _build_na_company_outputs(
+            cid, n, n_before, start_m, end_m, "missing_input", warn,
+            rf_conversion=rf_conversion, hac_maxlags=hac_maxlags, alpha_sig=alpha_sig,
+        )
 
     y = df_c["stock_excess"].astype(float).to_numpy()
     x = df_c["market_excess"].astype(float).to_numpy()
 
     if np.var(x, ddof=1) == 0.0 or not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
-        return _na_rows("invalid_input", "Biến thị trường (market_excess) không có phương sai hoặc dữ liệu không hữu hạn")
+        return _build_na_company_outputs(
+            cid, n, n_before, start_m, end_m, "invalid_input",
+            "Biến thị trường (market_excess) không có phương sai hoặc dữ liệu không hữu hạn",
+            rf_conversion=rf_conversion, hac_maxlags=hac_maxlags, alpha_sig=alpha_sig,
+        )
 
     X = sm.add_constant(pd.Series(x, name="market_excess"), has_constant="add")
     if np.linalg.matrix_rank(X.to_numpy()) < 2:
-        return _na_rows("invalid_input", "Ma trận thiết kế không đủ hạng (rank < 2)")
+        return _build_na_company_outputs(
+            cid, n, n_before, start_m, end_m, "invalid_input",
+            "Ma trận thiết kế không đủ hạng (rank < 2)",
+            rf_conversion=rf_conversion, hac_maxlags=hac_maxlags, alpha_sig=alpha_sig,
+        )
 
     ols_fit = sm.OLS(pd.Series(y, name="stock_excess"), X).fit()
 
     # 1. Chạy các kiểm định giả định
     diag_rows: List[Dict[str, Any]] = []
-    warns: List[str] = []
+    warns: List[str] = list(extra_warnings) if extra_warnings else []
     if n < 60:
         warns.append(f"Cỡ mẫu đạt ngưỡng tối thiểu nhưng nhỏ hơn 60 tháng ưu tiên (n={n})")
 
@@ -779,6 +1029,9 @@ def run_capm_analysis(
     alpha_sig: float = 0.05,
     hac_maxlags: int = 3,
     recompute_return_from_price: bool = True,
+    require_price_date: bool = False,
+    market_consistency_tol: float = 1e-6,
+    conflict_policy: str = "not_comparable",
     rf_annual_for_ke: Optional[float] = None,
     erp_annual_for_ke: Optional[float] = None,
     expected_market_return_annual: Optional[float] = None,
@@ -786,19 +1039,23 @@ def run_capm_analysis(
     valuation_date: str = "",
     ke_source: str = "",
 ) -> CAPMResult:
-    """Chạy trọn bộ quy trình CAPM (tiền xử lý -> mô tả -> tương quan -> OLS & kiểm định
-    -> so sánh beta trên tập tháng chung -> chi phí vốn Ke).
+    """Chạy trọn bộ quy trình CAPM (tiền xử lý -> kiểm tra nhất quán thị trường & price_date
+    -> mô tả -> tương quan -> OLS & kiểm định -> so sánh beta trên tập tháng chung -> chi phí vốn Ke).
     """
-    df_input, df_excl, global_warnings = preprocess_market_monthly(
+    dep_versions = check_required_dependencies()
+
+    df_input, df_excl, global_warnings, quality_info = preprocess_market_monthly(
         market_monthly_df,
         rf_conversion=rf_conversion,
         anchor_month=anchor_month,
         start_month=start_month,
         end_month=end_month,
         recompute_return_from_price=recompute_return_from_price,
+        require_price_date=require_price_date,
+        market_consistency_tol=market_consistency_tol,
+        conflict_policy=conflict_policy,
     )
 
-    # Đếm số dòng gốc trước lọc theo company_id (không tính anchor_month)
     n_before_map: Dict[str, int] = {}
     all_companies: List[str] = []
     if market_monthly_df is not None and not market_monthly_df.empty and "company_id" in market_monthly_df.columns:
@@ -808,6 +1065,9 @@ def run_capm_analysis(
         for cid, grp in tmp[tmp["_cid"] != ""].groupby("_cid", sort=True):
             all_companies.append(str(cid))
             n_before_map[str(cid)] = int((grp["_pm"] != anchor_month).sum())
+
+    company_conflict_reasons: Dict[str, List[str]] = quality_info["company_conflict_reasons"]
+    company_index_ids: Dict[str, List[str]] = quality_info["company_index_ids"]
 
     desc_rows: List[Dict[str, Any]] = []
     corr_rows: List[Dict[str, Any]] = []
@@ -821,8 +1081,9 @@ def run_capm_analysis(
     for cid in all_companies:
         df_c = df_input[df_input["company_id"] == cid].sort_values("period_month").reset_index(drop=True)
         n_c = len(df_c)
+        c_conflicts = company_conflict_reasons.get(cid, [])
 
-        # Thống kê mô tả trước hồi quy
+        # Thống kê mô tả & tương quan trên các quan sát sạch (nếu có)
         if n_c > 0:
             for v in desc_vars:
                 s = df_c[v].astype(float)
@@ -832,7 +1093,6 @@ def run_capm_analysis(
                     "min": float(s.min()), "max": float(s.max()), "median": float(s.median()),
                 })
 
-            # Ma trận tương quan
             corr_df = df_c[desc_vars].corr()
             for v1 in desc_vars:
                 for v2 in desc_vars:
@@ -843,15 +1103,34 @@ def run_capm_analysis(
                         "n": int(n_c),
                     })
 
-        r_rows, d_rows, meta, beta_info = _fit_single_company_capm(
-            cid,
-            df_c,
-            min_obs=min_obs,
-            alpha_sig=alpha_sig,
-            hac_maxlags=hac_maxlags,
-            n_before=n_before_map.get(cid, n_c),
-            rf_conversion=rf_conversion,
-        )
+        # Nếu conflict_policy == "not_comparable" và doanh nghiệp dính xung đột dữ liệu thị trường -> CHẶN hồi quy
+        if conflict_policy == "not_comparable" and c_conflicts:
+            start_m = str(df_c["period_month"].min()) if n_c > 0 else ""
+            end_m = str(df_c["period_month"].max()) if n_c > 0 else ""
+            warn_c = (
+                "Dữ liệu thị trường không nhất quán giữa các doanh nghiệp; cần xác minh nguồn "
+                f"và giải quyết xung đột trước khi hồi quy: {'; '.join(c_conflicts[:3])}"
+            )
+            r_rows, d_rows, meta, beta_info = _build_na_company_outputs(
+                cid, n_c, n_before_map.get(cid, n_c), start_m, end_m, "not_comparable", warn_c,
+                rf_conversion=rf_conversion, hac_maxlags=hac_maxlags, alpha_sig=alpha_sig,
+            )
+        else:
+            extra_w = (
+                [f"Đã loại tháng có xung đột dữ liệu thị trường (chế độ exclude_month): {'; '.join(c_conflicts[:2])}"]
+                if c_conflicts else None
+            )
+            r_rows, d_rows, meta, beta_info = _fit_single_company_capm(
+                cid,
+                df_c,
+                min_obs=min_obs,
+                alpha_sig=alpha_sig,
+                hac_maxlags=hac_maxlags,
+                n_before=n_before_map.get(cid, n_c),
+                rf_conversion=rf_conversion,
+                extra_warnings=extra_w,
+            )
+
         reg_rows.extend(r_rows)
         diag_rows.extend(d_rows)
         meta_rows.append(meta)
@@ -861,7 +1140,7 @@ def run_capm_analysis(
         else:
             beta_for_ke[cid] = (None, meta["status"])
 
-    # So sánh beta trên TẬP THÁNG CHUNG hợp lệ (regression_guidelines.md Mục 3 & 6)
+    # So sánh beta trên TẬP THÁNG CHUNG hợp lệ & CÙNG CHỈ SỐ THỊ TRƯỜNG (regression_guidelines.md Mục 3 & 6)
     comp_tickers = (
         [str(c).strip().upper() for c in peer_companies]
         if peer_companies is not None
@@ -870,13 +1149,27 @@ def run_capm_analysis(
     if not comp_tickers:
         comp_tickers = list(all_companies)
 
+    # Kiểm tra tính nhất quán market_index_id và xung đột thị trường trong tập so sánh
+    peer_indices = set()
+    peer_has_conflict = False
+    for c in comp_tickers:
+        peer_indices.update(company_index_ids.get(c, []))
+        if conflict_policy == "not_comparable" and company_conflict_reasons.get(c):
+            peer_has_conflict = True
+
+    index_mismatch_across_peers = len(peer_indices) > 1
+
     months_sets = []
     for c in comp_tickers:
         mset = set(df_input[df_input["company_id"] == c]["period_month"].tolist())
         if mset:
             months_sets.append(mset)
 
-    common_months = sorted(set.intersection(*months_sets)) if (months_sets and len(months_sets) == len(comp_tickers)) else []
+    common_months = (
+        sorted(set.intersection(*months_sets))
+        if (months_sets and len(months_sets) == len(comp_tickers))
+        else []
+    )
     common_n = len(common_months)
     comp_rows: List[Dict[str, Any]] = []
     comparison_summary: Dict[str, Any] = {
@@ -885,15 +1178,33 @@ def run_capm_analysis(
         "common_months_count": common_n,
         "common_start": common_months[0] if common_n > 0 else "",
         "common_end": common_months[-1] if common_n > 0 else "",
+        "market_index_ids": sorted(peer_indices),
     }
 
-    if common_n >= min_obs:
+    if peer_has_conflict or index_mismatch_across_peers:
+        reason_nc = (
+            f"Các doanh nghiệp dùng chỉ số thị trường khác nhau ({', '.join(sorted(peer_indices))}); không thể so sánh trực tiếp beta"
+            if index_mismatch_across_peers
+            else "Tồn tại xung đột dữ liệu thị trường chưa được giải quyết trong tập so sánh; đánh dấu not_comparable"
+        )
+        for c in comp_tickers:
+            comp_rows.append({
+                "company_id": c, "beta": np.nan, "ci_low": np.nan, "ci_high": np.nan,
+                "n_obs": common_n, "peer_set_id": peer_set_id,
+                "sample_start": common_months[0] if common_n > 0 else "",
+                "sample_end": common_months[-1] if common_n > 0 else "",
+                "r_squared": np.nan, "status": "not_comparable",
+            })
+        comparison_summary["warning"] = reason_nc
+    elif common_n >= min_obs:
         betas_inclusive: List[float] = []
         betas_exclusive: List[float] = []
         target_upper = str(target_company).strip().upper()
 
         for c in comp_tickers:
-            sub_common = df_input[(df_input["company_id"] == c) & (df_input["period_month"].isin(common_months))].sort_values("period_month")
+            sub_common = df_input[
+                (df_input["company_id"] == c) & (df_input["period_month"].isin(common_months))
+            ].sort_values("period_month")
             _, _, c_meta, c_beta_info = _fit_single_company_capm(
                 c, sub_common, min_obs=min_obs, alpha_sig=alpha_sig,
                 hac_maxlags=hac_maxlags, n_before=len(sub_common), rf_conversion=rf_conversion,
@@ -943,7 +1254,6 @@ def run_capm_analysis(
             "không xếp hạng trực tiếp beta khác kỳ (xem từng mô hình riêng trong CAPM_Regression)"
         )
 
-    # Tính chi phí vốn chủ sở hữu Ke
     df_ke = compute_cost_of_equity(
         beta_for_ke,
         rf_annual=rf_annual_for_ke,
@@ -956,9 +1266,8 @@ def run_capm_analysis(
     )
 
     config = {
-        "pandas_version": pd.__version__,
-        "numpy_version": np.__version__,
-        "statsmodels_version": statsmodels.__version__,
+        "required_packages": list(REQUIRED_PACKAGES),
+        "dependency_versions": dep_versions,
         "rf_conversion": rf_conversion,
         "anchor_month": anchor_month,
         "start_month": start_month,
@@ -966,6 +1275,10 @@ def run_capm_analysis(
         "min_obs": min_obs,
         "alpha_sig": alpha_sig,
         "hac_maxlags": hac_maxlags,
+        "require_price_date": require_price_date,
+        "market_consistency_tol": market_consistency_tol,
+        "conflict_policy": conflict_policy,
+        "conflicting_months_count": len(quality_info["conflicting_months"]),
         "global_warnings": global_warnings,
     }
 
@@ -984,13 +1297,203 @@ def run_capm_analysis(
     )
 
 
-if __name__ == "__main__":
-    # Tự kiểm thử nhanh: Ke giả định = 4% + 1.20 * 6% = 11.2%
-    ke_demo = compute_cost_of_equity(
-        {"SIM_CAPM": (1.20, "ok")},
+def run_self_tests(verbose: bool = True) -> pd.DataFrame:
+    """Chạy đầy đủ bộ tự kiểm thử CAPM (8 ca bắt buộc + ca xung đột thị trường + ca lệch price_date).
+
+    Trả về DataFrame tổng hợp kết quả từng ca kiểm thử để làm minh chứng bàn giao.
+    """
+    rng = np.random.default_rng(2025)
+    months_61 = ["2020-12"] + [f"{y:04d}-{m:02d}" for y in range(2021, 2026) for m in range(1, 13)]
+    mkt_ret_60 = rng.normal(0.01, 0.05, size=60)
+    rf_ann_60 = np.full(60, 0.04)
+
+    def _build_series(
+        cid: str,
+        start_idx: int,
+        count: int,
+        true_beta: float,
+        *,
+        mkt_override: Optional[Sequence[float]] = None,
+        rf_ann_override: Optional[float] = None,
+        market_index_id: str = "VN-Index",
+        source: str = "SIM_CAPM",
+    ) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        p = 10_000.0
+        anchor_pm = months_61[start_idx]
+        rows.append({
+            "company_id": cid, "period_month": anchor_pm, "price_date": f"{anchor_pm}-28",
+            "adjusted_close": p, "stock_return": np.nan, "market_index_id": market_index_id,
+            "market_return": np.nan, "risk_free_rate_annual": rf_ann_override if rf_ann_override is not None else 0.04,
+            "risk_free_rate": np.nan, "source": source,
+        })
+        eps = rng.normal(0.0, 0.015, size=count)
+        for k in range(count):
+            m_idx = start_idx + k
+            pm = months_61[m_idx + 1]
+            mr = float(mkt_override[k]) if mkt_override is not None else float(mkt_ret_60[m_idx])
+            rfa = float(rf_ann_override) if rf_ann_override is not None else float(rf_ann_60[m_idx])
+            rfm = (1.0 + rfa) ** (1.0 / 12.0) - 1.0
+            sr = rfm + 0.001 + true_beta * (mr - rfm) + float(eps[k])
+            p = p * (1.0 + sr)
+            rows.append({
+                "company_id": cid, "period_month": pm, "price_date": f"{pm}-28",
+                "adjusted_close": p, "stock_return": np.nan, "market_index_id": market_index_id,
+                "market_return": mr, "risk_free_rate_annual": rfa,
+                "risk_free_rate": np.nan, "source": source,
+            })
+        return rows
+
+    records: List[Dict[str, Any]] = []
+
+    def _record(case_id: str, desc: str, passed: bool, detail: str) -> None:
+        records.append({"case_id": case_id, "test_case": desc, "passed": passed, "detail": detail})
+        if not passed:
+            raise AssertionError(f"FAILED [{case_id}] {desc}: {detail}")
+
+    # --- Ca 1, 2, 3, 4: 35 obs (N/A), 36 obs (ok), 60 obs (ok), Beta âm (ok) ---
+    df_core = pd.DataFrame(
+        _build_series("SIM_60", 0, 60, true_beta=1.20)
+        + _build_series("SIM_36", 0, 36, true_beta=1.05)
+        + _build_series("SIM_35", 0, 35, true_beta=1.10)
+        + _build_series("SIM_NEG_BETA", 0, 60, true_beta=-0.75)
+    )
+    res_core = run_capm_analysis(
+        df_core,
+        target_company="SIM_60",
+        peer_companies=["SIM_60", "SIM_36", "SIM_NEG_BETA"],
+        rf_annual_for_ke=0.04,
+        erp_annual_for_ke=0.06,
+        valuation_date="2025-12-31",
+        ke_source="SIM_SELF_TEST",
+    )
+
+    def _beta_row(res: CAPMResult, cid: str) -> pd.Series:
+        sub = res.capm_regression[
+            (res.capm_regression["company_id"] == cid)
+            & (res.capm_regression["term"] == "beta")
+            & (res.capm_regression["covariance"] == "OLS")
+        ]
+        return sub.iloc[0]
+
+    b35 = _beta_row(res_core, "SIM_35")
+    _record(
+        "TC_CAPM_01", "35 quan sát -> N/A không đủ mẫu",
+        b35["status"] == "missing_input" and pd.isna(b35["coefficient"]) and int(b35["n_obs"]) == 35,
+        f"status={b35['status']}, n_obs={b35['n_obs']}, beta={b35['coefficient']}",
+    )
+
+    b36 = _beta_row(res_core, "SIM_36")
+    _record(
+        "TC_CAPM_02", "36 quan sát -> đạt điều kiện tối thiểu (ok)",
+        b36["status"] == "ok" and pd.notna(b36["coefficient"]) and int(b36["n_obs"]) == 36,
+        f"status={b36['status']}, n_obs={b36['n_obs']}, beta={b36['coefficient']:.4f}",
+    )
+
+    b60 = _beta_row(res_core, "SIM_60")
+    _record(
+        "TC_CAPM_03", "60 quan sát -> đủ mẫu nghiên cứu (ok)",
+        b60["status"] == "ok" and pd.notna(b60["coefficient"]) and int(b60["n_obs"]) == 60,
+        f"status={b60['status']}, n_obs={b60['n_obs']}, beta={b60['coefficient']:.4f}, R2={b60['r_squared']:.4f}",
+    )
+
+    bneg = _beta_row(res_core, "SIM_NEG_BETA")
+    _record(
+        "TC_CAPM_04", "Beta âm -> giữ kết quả âm hợp lệ (ok)",
+        bneg["status"] == "ok" and float(bneg["coefficient"]) < 0,
+        f"status={bneg['status']}, beta={bneg['coefficient']:.4f}",
+    )
+
+    # --- Ca 5: Biến thị trường không có phương sai -> N/A ---
+    df_zv = pd.DataFrame(_build_series("SIM_ZEROVAR", 0, 60, true_beta=1.0, mkt_override=[0.01] * 60))
+    res_zv = run_capm_analysis(df_zv, target_company="SIM_ZEROVAR", peer_companies=["SIM_ZEROVAR"])
+    bzv = _beta_row(res_zv, "SIM_ZEROVAR")
+    _record(
+        "TC_CAPM_05", "Biến thị trường không có phương sai -> N/A",
+        bzv["status"] == "invalid_input" and pd.isna(bzv["coefficient"]),
+        f"status={bzv['status']}, beta={bzv['coefficient']}",
+    )
+
+    # --- Ca 6: Thiếu ERP hoặc Rf khi tính Ke -> N/A ---
+    ke_no_erp = compute_cost_of_equity({"SIM_KE": (1.20, "ok")}, rf_annual=0.04, erp_annual=None)
+    ke_no_rf = compute_cost_of_equity({"SIM_KE": (1.20, "ok")}, rf_annual=None, erp_annual=0.06)
+    _record(
+        "TC_CAPM_06", "Thiếu ERP hoặc Rf khi tính Ke -> N/A",
+        ke_no_erp.iloc[0]["status"] == "missing_input"
+        and pd.isna(ke_no_erp.iloc[0]["cost_of_equity"])
+        and ke_no_rf.iloc[0]["status"] == "missing_input"
+        and pd.isna(ke_no_rf.iloc[0]["cost_of_equity"]),
+        f"no_erp={ke_no_erp.iloc[0]['status']}, no_rf={ke_no_rf.iloc[0]['status']}",
+    )
+
+    # --- Ca 7: Tập tháng chung dưới 36 -> không xếp hạng trực tiếp Beta ---
+    df_disjoint = pd.DataFrame(
+        _build_series("SIM_EARLY", 0, 40, true_beta=1.10)
+        + _build_series("SIM_LATE", 20, 40, true_beta=0.90)
+    )
+    res_dis = run_capm_analysis(df_disjoint, target_company="SIM_EARLY", peer_companies=["SIM_EARLY", "SIM_LATE"])
+    common_n = res_dis.comparison_summary["common_months_count"]
+    _record(
+        "TC_CAPM_07", "Tập tháng chung < 36 -> không xếp hạng trực tiếp Beta (not_comparable)",
+        common_n == 20
+        and (res_dis.capm_comparison["status"] == "not_comparable").all()
+        and res_dis.capm_comparison["beta"].isna().all()
+        and _beta_row(res_dis, "SIM_EARLY")["status"] == "ok"
+        and _beta_row(res_dis, "SIM_LATE")["status"] == "ok",
+        f"common_months={common_n}, comparison_status={res_dis.capm_comparison['status'].unique().tolist()}",
+    )
+
+    # --- Ca 8: Beta = 1,2; Rf = 4%; ERP = 6% -> Ke = 11,2% ---
+    ke_112 = compute_cost_of_equity(
+        {"SIM_112": (1.20, "ok")},
         rf_annual=0.04,
-        expected_market_return_annual=0.10,
+        erp_annual=0.06,
         valuation_date="2025-12-31",
         source="SIM_EXAMPLE_REGRESSION_GUIDELINES",
     )
-    print(ke_demo.to_string(index=False))
+    _record(
+        "TC_CAPM_08", "Beta = 1,2; Rf = 4%; ERP = 6% -> Ke = 11,2%",
+        ke_112.iloc[0]["status"] == "ok" and math.isclose(float(ke_112.iloc[0]["cost_of_equity"]), 0.112, rel_tol=1e-12),
+        f"Ke={float(ke_112.iloc[0]['cost_of_equity']):.6f} ({float(ke_112.iloc[0]['cost_of_equity'])*100:.2f}%)",
+    )
+
+    # --- Ca 9 (Lỗi 2): Dữ liệu thị trường không nhất quán cùng tháng -> chặn hồi quy (not_comparable) ---
+    df_conf = pd.DataFrame(
+        _build_series("TMS", 0, 60, true_beta=1.15, source="SRC_TMS")
+        + _build_series("GMD", 0, 60, true_beta=0.95, source="SRC_GMD")
+    )
+    df_conf.loc[(df_conf["company_id"] == "GMD") & (df_conf["period_month"] == "2023-06"), "market_return"] += 0.05
+    res_conf = run_capm_analysis(df_conf, target_company="TMS", peer_companies=["TMS", "GMD"])
+    _record(
+        "TC_CAPM_09", "Xung đột market_return cùng tháng -> chặn hồi quy & đánh dấu not_comparable",
+        (res_conf.capm_regression["status"] == "not_comparable").all()
+        and (res_conf.capm_comparison["status"] == "not_comparable").all()
+        and (res_conf.capm_input["period_month"] == "2023-06").sum() == 0
+        and (res_conf.exclusion_log["reason"] == "inconsistent_market_data").sum() == 2,
+        f"reg_status={res_conf.capm_regression['status'].unique().tolist()}, excluded_conflict_rows={(res_conf.exclusion_log['reason'] == 'inconsistent_market_data').sum()}",
+    )
+
+    # --- Ca 10 (Lỗi 3): Lệch price_date so với period_month -> loại tháng đó & không dùng tính lợi suất kỳ sau ---
+    df_pd = pd.DataFrame(_build_series("SIM_PD", 0, 40, true_beta=1.0))
+    df_pd.loc[df_pd["period_month"] == "2022-05", "price_date"] = "2022-06-01"
+    res_pd = run_capm_analysis(df_pd, target_company="SIM_PD", peer_companies=["SIM_PD"])
+    b_pd = _beta_row(res_pd, "SIM_PD")
+    _record(
+        "TC_CAPM_10", "price_date lệch period_month -> loại giá sai kỳ & không tính lợi suất kỳ kế tiếp",
+        int(b_pd["n_obs"]) == 38
+        and (res_pd.exclusion_log["reason"] == "price_date_month_mismatch").sum() == 1
+        and (res_pd.capm_input["period_month"].isin(["2022-05", "2022-06"])).sum() == 0,
+        f"n_obs={b_pd['n_obs']} (expected 38), mismatch_logged={(res_pd.exclusion_log['reason'] == 'price_date_month_mismatch').sum()}",
+    )
+
+    summary_df = pd.DataFrame(records)
+    if verbose:
+        print("=== CAPM SELF-TEST SUMMARY ===")
+        print(summary_df.to_string(index=False))
+        print(f"\nDependency versions: {check_required_dependencies()}")
+        print(f"ALL {len(summary_df)}/{len(summary_df)} CAPM SELF-TESTS PASSED!")
+    return summary_df
+
+
+if __name__ == "__main__":
+    run_self_tests(verbose=True)
