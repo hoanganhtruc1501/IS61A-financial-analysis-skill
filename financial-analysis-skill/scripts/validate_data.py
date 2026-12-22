@@ -656,4 +656,267 @@ def validate_workbook(
             _check_tie_out(issues, row_key, "cash (BS) = cash_end (CF)", cash_v, ce_v, ce_v, "cash_ratio,net_debt")
 
         df_fin.at[idx, "_non_comparable"] = row_non_comp
-        if
+        if row_non_comp:
+            blocked_records["Financials"].append(row_key)
+
+    if mode == "data" and len(valid_record_keys["Financials"]) == 0:
+        _add_issue(issues, "ERROR", "EMPTY_FINANCIALS_DATA", "Financials", "ALL", "", "Workbook không có bản ghi tài chính hợp lệ nào trong chế độ data.")
+
+    for cid, scopes in scopes_by_company.items():
+        if len(scopes) > 1:
+            _add_issue(issues, "WARNING", "MIXED_STATEMENT_SCOPE", "Financials", cid, "statement_scope", f"Doanh nghiệp {cid} trộn phạm vi BCTC: {sorted(scopes)}.", "time_series_comparability", non_comparable=True)
+    for cid, currs in currencies_by_company.items():
+        if len(currs) > 1:
+            _add_issue(issues, "WARNING", "MIXED_CURRENCY", "Financials", cid, "currency", f"Doanh nghiệp {cid} trộn đồng tiền: {sorted(currs)}.", "FCF,PB,money_benchmarks", non_comparable=True)
+    for cid, yrs in years_by_company.items():
+        if 2021 in yrs and 2020 not in yrs:
+            _add_issue(issues, "WARNING", "MISSING_BASE_2020", "Financials", cid, "year", f"Thiếu năm 2020 cho {cid}; YoY 2021 và số bình quân đầu 2021 sẽ là N/A.", "YoY_2021,avg_balances")
+
+    # 3. Validate Market_Monthly
+    df_mkt = norm_sheets["Market_Monthly"]
+    seen_mkt_keys: Set[Tuple[str, str]] = set()
+    for idx, row in df_mkt.iterrows():
+        cid = "" if _is_blank(row.get("company_id")) else str(row["company_id"]).strip().upper()
+        pm = "" if _is_blank(row.get("period_month")) else str(row["period_month"]).strip()
+        row_key = f"{cid or f'row_{idx+2}'}-{pm or 'NA'}"
+
+        if not cid:
+            _add_issue(issues, "ERROR", "MISSING_KEY", "Market_Monthly", row_key, "company_id", "Thiếu company_id.")
+            continue
+        df_mkt.at[idx, "company_id"] = cid
+        if cid.startswith("SIM_"):
+            _add_issue(issues, "WARNING", "SIMULATED_DATA_IN_REAL_SHEET", "Market_Monthly", row_key, "company_id", "Phát hiện mã mô phỏng SIM_* trong Market_Monthly.")
+
+        if not pm:
+            _add_issue(issues, "ERROR", "MISSING_KEY", "Market_Monthly", row_key, "period_month", "Thiếu period_month (khóa chính).")
+        elif not PERIOD_MONTH_RE.match(pm):
+            _add_issue(issues, "ERROR", "INVALID_PERIOD_MONTH", "Market_Monthly", row_key, "period_month", f"period_month sai định dạng YYYY-MM: {pm!r}.")
+        else:
+            df_mkt.at[idx, "period_month"] = pm
+            valid_record_keys["Market_Monthly"].add(row_key)
+            if pm < MIN_PERIOD_MONTH or pm > MAX_PERIOD_MONTH:
+                _add_issue(issues, "WARNING", "PERIOD_MONTH_OUT_OF_RANGE", "Market_Monthly", row_key, "period_month", f"period_month={pm} ngoài phạm vi {MIN_PERIOD_MONTH}..{MAX_PERIOD_MONTH}.", "CAPM")
+            key = (cid, pm)
+            if key in seen_mkt_keys:
+                _add_issue(issues, "ERROR", "DUPLICATE_KEY", "Market_Monthly", row_key, "company_id+period_month", f"Trùng khóa Market_Monthly: {key}.")
+            seen_mkt_keys.add(key)
+
+        d_norm, d_err = _normalize_date_str(row.get("price_date"))
+        if d_err:
+            _add_issue(issues, "WARNING", "INVALID_DATE", "Market_Monthly", row_key, "price_date", f"Ngày không hợp lệ: {row.get('price_date')!r}.", "CAPM")
+        elif d_norm is not None:
+            df_mkt.at[idx, "price_date"] = d_norm
+            if pm and PERIOD_MONTH_RE.match(pm) and not d_norm.startswith(pm):
+                _add_issue(issues, "WARNING", "PRICE_DATE_MONTH_MISMATCH", "Market_Monthly", row_key, "price_date", f"price_date={d_norm} không khớp period_month={pm}.", "CAPM")
+
+        for ncol in ("adjusted_close", "stock_return", "market_return", "risk_free_rate_annual", "risk_free_rate"):
+            raw_v = row.get(ncol)
+            fval, err_kind = _to_finite_float(raw_v)
+            if err_kind is None and fval is not None:
+                df_mkt.at[idx, ncol] = fval
+                if ncol == "adjusted_close" and fval <= 0:
+                    _add_issue(issues, "WARNING", "NON_POSITIVE_PRICE", "Market_Monthly", row_key, ncol, "adjusted_close <= 0.", "CAPM")
+            elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
+                df_mkt.at[idx, ncol] = None
+                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Market_Monthly", row_key, ncol, f"Giá trị không hợp lệ tại {ncol}: {raw_v!r}; đã đặt None.", "CAPM")
+
+        has_any_mkt_data = any(not _is_blank(row.get(c)) for c in ("adjusted_close", "stock_return", "market_return", "risk_free_rate"))
+        if has_any_mkt_data and _is_blank(row.get("source")):
+            _add_issue(issues, "WARNING", "MISSING_SOURCE", "Market_Monthly", row_key, "source", "Thiếu nguồn cho dòng Market_Monthly có dữ liệu.", "CAPM")
+
+    # 4. Validate Transport_Operations
+    df_to = norm_sheets["Transport_Operations"]
+    df_to["_original_unit"] = None
+    df_to["_unit_normalized"] = False
+    seen_to_keys: Set[Tuple[str, int, str]] = set()
+    for idx, row in df_to.iterrows():
+        cid = "" if _is_blank(row.get("company_id")) else str(row["company_id"]).strip().upper()
+        yr_raw = row.get("year")
+        yr_val: Optional[int] = None
+        if not _is_blank(yr_raw):
+            f_yr, err_yr = _to_finite_float(yr_raw)
+            if err_yr or f_yr is None or not float(f_yr).is_integer():
+                _add_issue(issues, "ERROR", "INVALID_YEAR", "Transport_Operations", f"row_{idx+2}", "year", f"year không hợp lệ: {yr_raw!r}.")
+            else:
+                yr_val = int(f_yr)
+                df_to.at[idx, "year"] = yr_val
+
+        seg = "" if _is_blank(row.get("segment_id")) else str(row["segment_id"]).strip()
+        row_key = f"{cid or f'row_{idx+2}'}-{yr_val or 'NA'}-{seg or 'NO_SEG'}"
+
+        has_seg_data = any(not _is_blank(row.get(c)) for c in TRANSPORT_OPS_DATA_FIELDS)
+        if has_seg_data and not (cid and yr_val is not None and seg):
+            _add_issue(issues, "ERROR", "MISSING_KEY", "Transport_Operations", row_key, "company_id+year+segment_id", "Dòng phân khúc có dữ liệu nhưng thiếu khóa đầy đủ (company_id, year, segment_id).")
+
+        if cid and yr_val is not None and seg:
+            valid_record_keys["Transport_Operations"].add(row_key)
+            key = (cid, yr_val, seg)
+            if key in seen_to_keys:
+                _add_issue(issues, "ERROR", "DUPLICATE_KEY", "Transport_Operations", row_key, "company_id+year+segment_id", f"Trùng khóa phân khúc: {key}.")
+            seen_to_keys.add(key)
+
+        scope = row.get("statement_scope")
+        if not _is_blank(scope):
+            scope_norm = str(scope).strip().lower()
+            df_to.at[idx, "statement_scope"] = scope_norm
+            if scope_norm not in VALID_SCOPES:
+                _add_issue(issues, "ERROR", "INVALID_SCOPE", "Transport_Operations", row_key, "statement_scope", f"statement_scope không hợp lệ: {scope!r}.")
+        elif has_seg_data:
+            _add_issue(issues, "WARNING", "MISSING_SCOPE", "Transport_Operations", row_key, "statement_scope", "Thiếu statement_scope ở dòng phân khúc.")
+
+        unit_val: Optional[int] = None
+        if not _is_blank(row.get("unit")):
+            f_u, err_u = _to_finite_float(row.get("unit"))
+            if err_u or f_u is None or int(f_u) not in VALID_UNITS or float(f_u) != int(f_u):
+                _add_issue(issues, "ERROR", "INVALID_UNIT", "Transport_Operations", row_key, "unit", f"unit phân khúc không hợp lệ: {row.get('unit')!r}.")
+            else:
+                unit_val = int(f_u)
+                df_to.at[idx, "_original_unit"] = unit_val
+        elif has_seg_data:
+            _add_issue(issues, missing_meta_sev, "MISSING_UNIT", "Transport_Operations", row_key, "unit", "Thiếu unit ở dòng phân khúc có dữ liệu tiền.")
+
+        d_norm, d_err = _normalize_date_str(row.get("period_end"))
+        if d_err:
+            _add_issue(issues, "WARNING", "INVALID_DATE", "Transport_Operations", row_key, "period_end", f"Ngày không hợp lệ: {row.get('period_end')!r}.")
+        elif d_norm is not None:
+            df_to.at[idx, "period_end"] = d_norm
+            if yr_val is not None and not d_norm.startswith(f"{yr_val}-"):
+                _add_issue(issues, "WARNING", "YEAR_PERIOD_END_MISMATCH", "Transport_Operations", row_key, "period_end", f"year={yr_val} không khớp năm của period_end={d_norm}.")
+
+        mult = float(unit_val) if unit_val is not None else 1.0
+        for mcol in TRANSPORT_MONEY_FIELDS:
+            raw_v = row.get(mcol)
+            fval, err_kind = _to_finite_float(raw_v)
+            if err_kind is None and fval is not None:
+                df_to.at[idx, mcol] = fval * mult
+                if mcol == "fuel_expense" and fval < 0:
+                    _add_issue(issues, "WARNING", "NEGATIVE_FUEL_EXPENSE", "Transport_Operations", row_key, mcol, "fuel_expense âm (status: invalid_input).", "fuel_cost_ratio")
+            elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
+                df_to.at[idx, mcol] = None
+                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Transport_Operations", row_key, mcol, f"Giá trị không hợp lệ tại {mcol}: {raw_v!r}; đã đặt None.", "industry_specific_ratios")
+
+        if unit_val is not None:
+            df_to.at[idx, "unit"] = 1
+            df_to.at[idx, "_unit_normalized"] = True
+
+        for ocol in ("port_throughput_teu", "port_capacity_teu", "shipping_volume_teu", "cargo_volume_ton", "fleet_vessels", "fleet_capacity_dwt", "fleet_capacity_teu", "warehouse_area_m2"):
+            raw_v = row.get(ocol)
+            fval, err_kind = _to_finite_float(raw_v)
+            if err_kind is None and fval is not None:
+                df_to.at[idx, ocol] = fval
+                if ocol == "fleet_vessels" and not float(fval).is_integer():
+                    _add_issue(issues, "WARNING", "NON_INTEGER_FLEET", "Transport_Operations", row_key, ocol, f"fleet_vessels có phần lẻ: {raw_v!r}.", "fleet_dwt_per_vessel,fleet_teu_per_vessel")
+                if ocol != "warehouse_area_m2" and fval < 0:
+                    _add_issue(issues, "WARNING", "NEGATIVE_OPS_METRIC", "Transport_Operations", row_key, ocol, f"{ocol} âm.", "industry_specific_ratios")
+            elif err_kind in {"non_finite", "parse_error", "bool_not_number"}:
+                df_to.at[idx, ocol] = None
+                _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Transport_Operations", row_key, ocol, f"Giá trị không hợp lệ tại {ocol}: {raw_v!r}; đã đặt None.", "industry_specific_ratios")
+
+    # 5. Validate Sources + field_name existence + linkage to actual records
+    df_src = norm_sheets["Sources"]
+    seen_src_keys: Set[Tuple[str, str, str]] = set()
+    for idx, row in df_src.iterrows():
+        ds = "" if _is_blank(row.get("dataset")) else str(row["dataset"]).strip()
+        rk = "" if _is_blank(row.get("record_key")) else str(row["record_key"]).strip()
+        fn = "" if _is_blank(row.get("field_name")) else str(row["field_name"]).strip()
+        row_key = f"{ds or 'NA'}:{rk or 'NA'}:{fn or f'row_{idx+2}'}"
+
+        if ds and ds not in VALID_DATASETS:
+            _add_issue(issues, "ERROR", "INVALID_DATASET", "Sources", row_key, "dataset", f"dataset không hợp lệ: {ds!r}.")
+        if not (ds and rk and fn):
+            _add_issue(issues, "ERROR", "MISSING_KEY", "Sources", row_key, "dataset+record_key+field_name", "Thiếu khóa chính trong Sources.")
+        else:
+            key = (ds, rk, fn)
+            if key in seen_src_keys:
+                _add_issue(issues, "ERROR", "DUPLICATE_KEY", "Sources", row_key, "dataset+record_key+field_name", f"Trùng khóa Sources: {key}.")
+            seen_src_keys.add(key)
+
+            expected_ds_fields = EXPECTED_HEADERS.get(ds)
+            if expected_ds_fields and fn not in expected_ds_fields:
+                _add_issue(
+                    issues, "WARNING", "UNKNOWN_SOURCE_FIELD", "Sources", row_key, "field_name",
+                    f"field_name={fn!r} không tồn tại trong schema/Data Dictionary của dataset {ds}.",
+                )
+
+            if ds in valid_record_keys and rk not in valid_record_keys[ds]:
+                _add_issue(
+                    issues, "WARNING", "ORPHAN_SOURCE_RECORD", "Sources", row_key, "record_key",
+                    f"record_key={rk!r} không tìm thấy bản ghi tương ứng trong sheet {ds}.",
+                )
+
+        if _is_blank(row.get("source_url")):
+            _add_issue(issues, "WARNING", "MISSING_SOURCE_URL", "Sources", row_key, "source_url", "Thiếu source_url trong Sources.")
+        d_norm, d_err = _normalize_date_str(row.get("access_date"))
+        if _is_blank(row.get("access_date")):
+            _add_issue(issues, "WARNING", "MISSING_ACCESS_DATE", "Sources", row_key, "access_date", "Thiếu access_date trong Sources.")
+        elif d_err:
+            _add_issue(issues, "WARNING", "INVALID_DATE", "Sources", row_key, "access_date", f"access_date không hợp lệ: {row.get('access_date')!r}.")
+        elif d_norm is not None:
+            df_src.at[idx, "access_date"] = d_norm
+
+    # 6. Validate optional output status values
+    for out_sh, st_col in [("Ratio_Results", "status"), ("Industry_Benchmark", "status")]:
+        df_o = norm_sheets.get(out_sh)
+        if df_o is not None and not df_o.empty and st_col in df_o.columns:
+            for idx, row in df_o.iterrows():
+                st = row.get(st_col)
+                if not _is_blank(st) and str(st).strip() not in VALID_STATUSES:
+                    _add_issue(issues, "WARNING", "INVALID_STATUS_VALUE", out_sh, f"row_{idx+2}", st_col, f"status không nằm trong 7 mã chuẩn: {st!r}.")
+
+    err_count = sum(1 for i in issues if i.severity == "ERROR")
+    warn_count = sum(1 for i in issues if i.severity == "WARNING")
+    return ValidationResult(
+        is_valid=(err_count == 0),
+        source_path=str(path),
+        sheets=norm_sheets,
+        issues=issues,
+        blocked_records=blocked_records,
+        summary={
+            "mode": mode,
+            "errors": err_count,
+            "warnings": warn_count,
+            "fatal_stop": False,
+            "financials_rows": len(df_fin),
+            "market_monthly_rows": len(df_mkt),
+            "transport_operations_rows": len(df_to),
+            "sources_rows": len(df_src),
+            "non_comparable_rows": len(blocked_records["Financials"]),
+        },
+    )
+
+
+def export_validation_log(result: ValidationResult, output_path: str | Path) -> Path:
+    """Export validation log to CSV/XLSX without touching the source workbook."""
+    out = Path(output_path)
+    if out.resolve() == Path(result.source_path).resolve():
+        raise ValueError("Không được ghi đè nhật ký lên workbook đầu vào.")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df_log = result.issues_df()
+    if out.suffix.lower() == ".csv":
+        df_log.to_csv(out, index=False, encoding="utf-8-sig")
+    else:
+        with pd.ExcelWriter(out, engine="openpyxl") as writer:
+            df_log.to_excel(writer, sheet_name="Validation_Log", index=False)
+            pd.DataFrame([result.summary]).to_excel(writer, sheet_name="Summary", index=False)
+    return out
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Validate IS61A input workbook without modifying source.")
+    parser.add_argument("workbook", nargs="?", default="assets/input_template.xlsx", help="Path to .xlsx file")
+    parser.add_argument("--mode", choices=["data", "template"], default="data", help="Validation mode")
+    parser.add_argument("--log-out", default="", help="Optional output path (.csv or .xlsx) for error/warning log")
+    args = parser.parse_args()
+
+    res = validate_workbook(args.workbook, mode=args.mode)
+    print(f"mode={args.mode} | is_valid={res.is_valid} | errors={res.summary.get('errors')} | warnings={res.summary.get('warnings')}")
+    for it in res.issues:
+        print(f"[{it.severity}] {it.code} | {it.sheet} | {it.row_key} | {it.field}: {it.message}")
+    if args.log_out:
+        saved = export_validation_log(res, args.log_out)
+        print(f"Log exported to: {saved}")
+    if not res.is_valid:
+        sys.exit(1)
