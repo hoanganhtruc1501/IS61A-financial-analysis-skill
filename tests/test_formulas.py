@@ -1,11 +1,11 @@
 """
 tests/test_formulas.py
 
-Bộ kiểm thử công thức chuẩn đồng bộ 7 mã trạng thái và 12 hạng mục rà soát cho:
+Kiểm thử độc lập 63 mã theo Formula_Index và 7 trạng thái.
   - scripts/financial_ratios.py (51 mã)
   - scripts/cash_flow_analysis.py (5 mã + đối chiếu tiền)
   - scripts/dupont_analysis.py (2 mã + đối chiếu ROE <= 1e-10)
-  - Tích hợp đầu ra từ scripts/validate_data.py
+  - 5 mã chiều ngang/dọc, benchmark, validator và báo cáo
 
 Chạy kiểm thử:
   pytest tests/test_formulas.py -v
@@ -13,6 +13,10 @@ Chạy kiểm thử:
 """
 
 from __future__ import annotations
+
+from importlib import import_module
+from functools import lru_cache
+from openpyxl import load_workbook
 
 import math
 import sys
@@ -338,7 +342,7 @@ def test_excel_sample_matches_expected_results():
     sample_path = TESTS_DIR / "sample_data.xlsx"
     expected_path = TESTS_DIR / "expected_results.xlsx"
     if not (sample_path.exists() and expected_path.exists()):
-        pytest.skip("Thiếu tests/sample_data.xlsx hoặc tests/expected_results.xlsx")
+        pytest.fail("Thiếu tests/sample_data.xlsx hoặc tests/expected_results.xlsx")
 
     sample_df = _read_excel_sheet(sample_path, ("Financials", "Data", "Sheet1"))
     expected_df = _read_excel_sheet(expected_path, ("Ratio_Results", "Expected", "Sheet1"))
@@ -362,8 +366,7 @@ def test_excel_sample_matches_expected_results():
         mask = (combined["metric"] == metric) & (combined["year"] == year)
         if cid is not None:
             mask &= combined["company_id"] == cid
-        if mask.sum() == 0:
-            continue
+        assert mask.sum() == 1, (cid, year, metric)
 
         matched_count += 1
         actual = combined[mask].iloc[0]
@@ -378,7 +381,7 @@ def test_excel_sample_matches_expected_results():
             assert actual["status"] == STATUS_OK, f"{cid}-{year}-{metric}: status={actual['status']} ({actual['warning']})"
             assert float(actual["value"]) == pytest.approx(float(exp_val), rel=1e-6, abs=1e-6)
 
-    assert matched_count > 0, "Không đối chiếu được chỉ tiêu nào giữa sample_data.xlsx và expected_results.xlsx"
+    assert matched_count == len(exp) > 0, "Không đối chiếu được chỉ tiêu nào giữa sample_data.xlsx và expected_results.xlsx"
 
 
 # =============================================================================
@@ -839,6 +842,8 @@ def test_edge_zero_negative_equity_scope_and_proxy_credit():
             "assets_end": 1100.0,
             "equity_begin": -100.0,
             "equity_end": -200.0,
+            # Isolate the negative denominator with a known numerator.
+            "total_debt": 100.0, "cash": 20.0,
             "ebitda": -20.0,
             "price_date": "2025-12-31",
             "stock_price": 15000.0,
@@ -879,6 +884,287 @@ def test_edge_zero_negative_equity_scope_and_proxy_credit():
         assert _get_metric(combined, m, company_id="FLIP_EQ")["status"] == STATUS_NOT_COMPARABLE
     for m in ("inventory_turnover", "DIO", "CCC"):
         assert _get_metric(combined, m, company_id="NO_INV")["status"] == STATUS_NOT_APPLICABLE
+
+
+# Kiểm thử độc lập theo Formula_Index. Không dùng kết quả script làm đáp án.
+APP = REPO_ROOT / "financial-analysis-skill"
+SAMPLE = TESTS_DIR / "sample_data.xlsx"
+EXPECTED = TESTS_DIR / "expected_results.xlsx"
+
+
+@lru_cache(maxsize=None)
+def _sheet(path, name):
+    return pd.read_excel(path, sheet_name=name)
+
+
+def _module(name):
+    path = APP / "scripts" / (name + ".py")
+    if not path.exists() or not path.read_bytes().strip():
+        pytest.skip(f"Chưa có mã trong scripts/{name}.py")
+    # Module có nội dung nhưng lỗi cú pháp hoặc sai đường dẫn phải gây lỗi thật.
+    module = import_module("scripts." + name)
+    assert Path(module.__file__).resolve() == path
+    return module
+
+
+def _data():
+    frame = _sheet(SAMPLE, "Financials")
+    return frame[frame.company_id == "SIM_B"].copy()
+
+
+def _mutation(case):
+    src = _sheet(SAMPLE, "Source").set_index("field")
+    field, value = src.loc[case, "note"].split(" | ")[0].split("=", 1)
+    if value == "NULL":
+        value = None
+    elif value.lstrip("-").isdigit():
+        value = int(value)
+    return field, value
+
+
+def test_workbook_schema_and_trace():
+    template = APP / "assets" / "input_template.xlsx"
+    original = load_workbook(template, read_only=True)
+    sample = load_workbook(SAMPLE, read_only=True)
+    try:
+        assert len(original.sheetnames) == 9 and sample.sheetnames == original.sheetnames
+        for sheet in original:
+            assert next(sheet.values) == next(sample[sheet.title].values), sheet.title
+        assert sample["Financials"].max_column == 74
+        assert sample["Ratio_Results"].max_column == 15
+        assert sample["Industry_Benchmark"].max_column == 12
+        for name in ("Ratio_Results", "Industry_Benchmark"):
+            assert sample[name].max_row == 1
+        idx = list(original["Formula_Index"].values)
+        assert list(sample["Formula_Index"].values) == idx
+        target = _sheet(EXPECTED, "Formula63")
+        assert list(target.metric) == [r[1] for r in idx[1:]]
+        assert target.metric.nunique() == target.output_metric.nunique() == 63
+        assert target.id.tolist() == [f"F{i:02}" for i in range(1, 64)]
+        for name in ("Financials", "Market_Monthly", "Transport_Operations"):
+            assert _sheet(SAMPLE, name).company_id.str.startswith("SIM_").all()
+    finally:
+        original.close()
+        sample.close()
+
+
+@pytest.fixture(scope="module")
+def checked():
+    before = SAMPLE.read_bytes()
+    result = _module("validate_data").validate_workbook(SAMPLE)
+    assert SAMPLE.read_bytes() == before
+    assert result.is_valid, result.errors
+    return result
+
+
+def test_validator_normal(checked):
+    codes = {i.code for i in checked.warnings}
+    assert "SIMULATED_DATA_IN_REAL_SHEET" in codes
+    assert not codes.intersection({"ORPHAN_SOURCE_RECORD", "SHEET_ORDER_MISMATCH", "EXTRA_SHEETS"})
+    assert len(checked.sheets["Financials"]) == 5
+
+
+@pytest.mark.parametrize("case", ["E09", "E10", "E11", "E12", "E13", "E14"])
+def test_validator_replay(case, tmp_path):
+    field, val = _mutation(case)
+    ref = _sheet(EXPECTED, "Cases").set_index("id").loc[case]
+    book = load_workbook(SAMPLE)
+    s = book["Financials"]
+    head = list(next(s.values))
+    row = next(i for i, r in enumerate(s.values, 1) if r[0] == "SIM_B" and r[2] == 2025)
+    if field == "duplicate":
+        s.append([c.value for c in s[row]])
+    elif field == "bad_header":
+        s.cell(1, head.index("revenue") + 1).value = val
+    else:
+        s.cell(row, head.index(field) + 1).value = val
+    path = tmp_path / (case + ".xlsx")
+    book.save(path)
+    book.close()
+    before = path.read_bytes()
+    result = _module("validate_data").validate_workbook(path)
+    assert before == path.read_bytes()
+    assert result.is_valid == (ref.warning_rule == "WARNING")
+    issues = [i for i in result.issues if i.code == ref.status_or_code and i.sheet == "Financials"]
+    assert any(i.severity == ref.warning_rule and i.message and
+               (field == "bad_header" or i.row_key == "SIM_B-2025") for i in issues), result.errors
+
+
+@pytest.fixture(scope="module")
+def sim_results(checked):
+    records = checked.sheets["Financials"]
+    return _run_all_modules(
+        records[records.company_id == "SIM_B"].copy(),
+        transport_df=checked.sheets["Transport_Operations"].copy(),
+        apply_unit_multiplier=True, target_years=[2025],
+        cagr_base_year=2021, cagr_end_year=2025,
+    )[0]
+
+
+def _compare(actual, ref):
+    assert actual.status == ref.status, (ref.metric, actual.warning)
+    assert pd.notna(actual.source) and str(actual.source).strip()
+    assert actual.unit in ({"VND", "money"} if ref.unit == "money" else {ref.unit})
+    assert math.isfinite(actual.value)
+    assert actual.value == pytest.approx(ref.expected, abs=ref.abs_tol, rel=ref.rel_tol)
+
+
+@pytest.mark.parametrize("number", [*range(1, 50), *range(55, 64)], ids=lambda n: f"F{n:02}")
+def test_formula63_core(number, sim_results):
+    ref = _sheet(EXPECTED, "Formula63").iloc[number-1]
+    row = _get_metric(sim_results, ref.output_metric, company_id="SIM_B")
+    _compare(row, ref)
+
+
+@pytest.mark.parametrize("case", ["E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E15", "E16"])
+def test_formula_edges(case):
+    df = _data()
+    field, val = _mutation(case)
+    ref = _sheet(EXPECTED, "Cases").set_index("id").loc[case]
+    if case == "E01":
+        df = df[df.year == 2025].copy()
+    if field == "drop_year":
+        df = df[df.year != val]
+    else:
+        df.loc[df.year == 2025, field] = val
+    out = _run_all_modules(df, target_years=[2025])[0]
+    row = _get_metric(out, ref.metric, company_id="SIM_B")
+    assert row.status == ref.status_or_code, row.warning
+    if pd.isna(ref.expected):
+        assert pd.isna(row.value)
+        assert pd.notna(row.warning) and str(row.warning).strip()
+    else:
+        assert row.value == pytest.approx(ref.expected, rel=1e-10, abs=1e-9)
+
+
+def test_missing_net_debt_before_ebitda():
+    df = _data()
+    df.loc[df.year == 2025, ["total_debt", "cash", "short_term_debt", "long_term_debt"]] = np.nan
+    df.loc[df.year == 2025, "ebitda"] = -20e9
+    row = _get_metric(calculate_financial_ratios(df), "net_debt_to_ebitda", company_id="SIM_B")
+    assert row.status == STATUS_MISSING and pd.isna(row.value) and row.warning
+
+
+def test_report_from_validated_values(sim_results, tmp_path):
+    selected = sim_results.loc[sim_results.metric.isin(["ROA", "ROE", "FCF"])].copy()
+    assert len(selected) == 3
+    records = selected.astype(object).where(selected.notna(), None).to_dict("records")
+    path = _module("generate_report").generate_report(records, tmp_path / "SIM.md")
+    text = path.read_text(encoding="utf-8")
+    assert "TMS" not in text and "N/A" in text and "| nan |" not in text.lower()
+    for r in records:
+        assert f"| {r['metric']} | {r['value']} |" in text
+        assert r["source"].replace("|", r"\|") in text
+
+
+def test_report_limits(tmp_path):
+    rows = [dict(company_id="SIM_B", year=2025, metric="ROA", value=float("nan"),
+                 source="SIM_B", status="missing_input", warning="Thiếu tài sản đầu kỳ")]
+    report = _module("generate_report").generate_report(rows, tmp_path / "na.md").read_text("utf8")
+    assert "missing_input" in report and rows[0]["warning"] in report and "| nan |" not in report.lower(), report
+
+
+
+
+def test_horizontal_analysis():
+    run = _module("horizontal_analysis").run_horizontal_analysis
+    df = _data()
+    result = run(df, items=["revenue"], base_year=2021)
+    assert list(result.columns) == RATIO_RESULTS_COLUMNS
+    for i in (50, 51, 52):
+        ref = _sheet(EXPECTED, "Formula63").iloc[i-1]
+        _compare(_get_metric(result, ref.output_metric, company_id="SIM_B"), ref)
+    for value, status in [(0, "zero_denominator"), (-20e9, "invalid_denominator"), (None, "missing_input")]:
+        bad = df.copy()
+        bad.loc[bad.year == 2024, "revenue"] = value
+        output = run(bad, items=["revenue"])
+        row = _get_metric(output, "horizontal_growth_revenue")
+        assert row.status == status and pd.isna(row.value) and row.warning
+        if value is not None:
+            assert _get_metric(output, "horizontal_change_revenue").value == pytest.approx(1200e9 - value)
+    df.loc[df.year == 2024, "statement_scope"] = "separate"
+    row = _get_metric(run(df, items=["revenue"]), "horizontal_growth_revenue")
+    assert row.status == "not_comparable" and pd.isna(row.value)
+
+
+def test_vertical_analysis():
+    run = _module("vertical_analysis").run_vertical_analysis
+    df = _data()
+    result = run(df, is_items=["cogs"], bs_items=["current_assets"])
+    assert list(result.columns) == RATIO_RESULTS_COLUMNS
+    for i in (53, 54):
+        ref = _sheet(EXPECTED, "Formula63").iloc[i-1]
+        _compare(_get_metric(result, ref.output_metric, company_id="SIM_B"), ref)
+    df.loc[df.year == 2025, ["revenue", "assets_end"]] = 0
+    result = run(df, is_items=["cogs"], bs_items=["current_assets"])
+    for key in ("vertical_is_cogs", "vertical_bs_current_assets"):
+        row = _get_metric(result, key)
+        assert row.status == STATUS_ZERO_DENOM and pd.isna(row.value) and row.warning
+
+
+def test_benchmark_quantiles():
+    mod = _module("industry_benchmark")
+    for ref in _sheet(EXPECTED, "Benchmark").itertuples(index=False):
+        n = ref.peer_count
+        stats = mod.compute_peer_stats([.04, .08, .12, .16, .20][:n])
+        assert stats["peer_count"] == n and stats["status"] == ref.status
+        for key in ("median", "q1", "q3"):
+            actual, goal = stats["industry_" + key], getattr(ref, key)
+            if pd.isna(goal):
+                assert pd.isna(actual)
+            else:
+                assert actual == pytest.approx(goal, abs=1e-10)
+        if n < 5:
+            assert stats["warning"]
+
+
+def test_benchmark_isolation():
+    mod = _module("industry_benchmark")
+    # Năm mã là khóa cố định của hàm. Số mô phỏng chỉ tồn tại trong bộ nhớ.
+    rows = [dict(company_id=cid, year=2025, metric="ROE", unit="ratio", value=v,
+                 status="ok", warning="", source="SIM_BENCH | scope=consolidated",
+                 statement_scope="consolidated", industry_icb_l3=None)
+            for cid, v in zip(["GMD", "VSC", "TMS", "PVT", "HAH", "SIM_OUT"],
+                              [.04, .08, .20, .12, .16, 9.0])]
+    tables = mod.run_group5_vs_group4_benchmark(pd.DataFrame(rows))
+    for name, count, median, gap in [("ratio_results_5dn", 5, .12, .08),
+                                      ("ratio_results_4dn_ex_target", 4, .10, .10)]:
+        table = tables[name]
+        assert list(table.columns) == RATIO_RESULTS_COLUMNS
+        target = _get_metric(table, "ROE", company_id="TMS")
+        assert target.peer_count == count and target.industry_median == pytest.approx(median)
+        assert target.gap == pytest.approx(gap) and target.status == "ok"
+        assert pd.isna(_get_metric(table, "ROE", company_id="SIM_OUT").industry_median)
+    assert list(tables["benchmark_combined"].columns) == list(_sheet(SAMPLE, "Industry_Benchmark"))
+    assert tables["benchmark_combined"].peer_set_id.nunique() == 2
+    out, _ = mod.run_industry_benchmark(pd.DataFrame([rows[-1]]))
+    single = out.iloc[0]
+    assert single.status == "ok" and pd.isna(single.industry_median) and pd.isna(single.gap)
+    assert single.warning and single.value == 9.0
+
+
+def test_integration_entrypoint():
+    """Check packaging only. Full CLI execution needs the group leader's interface."""
+    module = _module("run_analysis")
+    assert any(callable(getattr(module, name, None)) for name in ("run_analysis", "main")), (
+        "Đối chiếu lại điểm vào với SKILL.md và bổ sung ca chạy đầu cuối."
+    )
+
+
+def test_validated_cash_flow(checked):
+    data = checked.sheets["Financials"]
+    data = data[(data.company_id == "SIM_B") & (data.year == 2025)]
+    cf = analyze_cash_flow(data, target_years=[2025])["ratios"]
+    assert _get_metric(cf, "FCF").value == -60_000_000_000
+    assert _get_metric(cf, "ocf_to_net_income").value == pytest.approx(1.5)
+
+
+def test_validated_dupont(checked):
+    data = checked.sheets["Financials"]
+    data = data[(data.company_id == "SIM_B") & (data.year == 2025)]
+    result = analyze_dupont(data, ratios_df=calculate_financial_ratios(data), target_years=[2025])
+    assert bool(result["summary"].iloc[0]["recon_ok"])
+    assert _get_metric(result["ratios"], "ROE_DUPONT").value == pytest.approx(.20, abs=1e-10)
 
 
 if __name__ == "__main__":
