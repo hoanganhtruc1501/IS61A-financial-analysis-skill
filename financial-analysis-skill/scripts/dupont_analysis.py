@@ -3,7 +3,7 @@ financial-analysis-skill/scripts/dupont_analysis.py
 
 Phân tích DuPont 3 nhân tố (EM, ROE_DUPONT = ROS × ATO × EM), tái sử dụng trực tiếp
 ROS, ATO, ROE từ scripts/financial_ratios.py, đối chiếu ROE trực tiếp trong ngưỡng
-<= 1e-10 và phân rã biến động ROE YoY bằng phương pháp thay thế liên hoàn.
+<= 1e-10, đồng bộ giai đoạn mặc định 2021–2025 và metadata truy vết benchmark.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
 import pandas as pd
 
 try:
@@ -24,15 +23,18 @@ try:
         STATUS_NOT_COMPARABLE,
         STATUS_OK,
         STATUS_ZERO_DENOM,
+        build_traceable_source,
         calculate_financial_ratios,
         compute_average,
         extract_validation_inputs,
+        is_benchmark_eligible,
         is_blank,
         join_warnings,
         make_result_row,
         normalize_monetary_units,
         parse_numeric_strict,
         read_field,
+        resolve_target_years,
         safe_divide,
     )
 except ImportError:
@@ -45,15 +47,18 @@ except ImportError:
         STATUS_NOT_COMPARABLE,
         STATUS_OK,
         STATUS_ZERO_DENOM,
+        build_traceable_source,
         calculate_financial_ratios,
         compute_average,
         extract_validation_inputs,
+        is_benchmark_eligible,
         is_blank,
         join_warnings,
         make_result_row,
         normalize_monetary_units,
         parse_numeric_strict,
         read_field,
+        resolve_target_years,
         safe_divide,
     )
 
@@ -83,7 +88,7 @@ def _lookup_metric(
     if st != STATUS_OK:
         return None, st, warn
     val, err = parse_numeric_strict(rec.get("value"))
-    if err != None or val is None:
+    if err is not None or val is None:
         return None, STATUS_INVALID_INPUT, join_warnings(warn, f"Giá trị {metric} không hợp lệ trong ratios_df")
     return val, STATUS_OK, warn
 
@@ -96,11 +101,8 @@ def analyze_dupont(
     validation_issues: Optional[Any] = None,
     apply_unit_multiplier: bool = False,
     target_years: Optional[Sequence[int]] = None,
+    include_all_years: bool = False,
 ) -> Dict[str, pd.DataFrame]:
-    """
-    Tính EM và ROE_DUPONT (2 mã Nhóm 8), đối chiếu với ROE trực tiếp (<= 1e-10)
-    và phân rã biến động ROE YoY theo phương pháp thay thế liên hoàn.
-    """
     fin_df, _, vctx = extract_validation_inputs(
         financials_df, None, validation_result, validation_issues
     )
@@ -124,6 +126,7 @@ def analyze_dupont(
             ),
             apply_unit_multiplier=False,
             target_years=target_years,
+            include_all_years=include_all_years,
         )
 
     company_year_rows: Dict[str, Dict[int, pd.Series]] = {}
@@ -141,7 +144,7 @@ def analyze_dupont(
             raise ValueError(f"Trùng khóa (company_id, year) trong Financials: ({cid}, {year})")
         company_year_rows[cid][year] = row
 
-    target_year_set = set(int(y) for y in target_years) if target_years is not None else None
+    target_year_set = resolve_target_years(target_years, include_all_years=include_all_years)
     ratio_rows: List[Dict[str, Any]] = []
     summary_rows: List[Dict[str, Any]] = []
     decomp_rows: List[Dict[str, Any]] = []
@@ -156,15 +159,15 @@ def analyze_dupont(
             icb = row.get("industry_icb_l3")
             src = row.get("source")
             scope = "" if is_blank(row.get("statement_scope")) else str(row.get("statement_scope")).strip().lower()
-            period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row)
+            currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
+            period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row, year=year)
 
-            # Đọc tài sản & VCSH đầu/cuối kỳ có kiểm tra invalid_input (Lỗi 9)
             a_beg, a_beg_err = read_field(row, "assets_begin", vctx, "Financials", row_key)
             a_end, a_end_err = read_field(row, "assets_end", vctx, "Financials", row_key)
             e_beg, e_beg_err = read_field(row, "equity_begin", vctx, "Financials", row_key)
             e_end, e_end_err = read_field(row, "equity_end", vctx, "Financials", row_key)
 
-            # Tính EM = avg_assets / avg_equity
+            # EM = avg_assets / avg_equity
             em_val: Optional[float] = None
             em_st = STATUS_OK
             em_w: Optional[str] = None
@@ -202,6 +205,14 @@ def analyze_dupont(
                 em_st = STATUS_NOT_COMPARABLE
                 em_w = join_warnings(em_w, period_issue_msg)
 
+            em_elig = is_benchmark_eligible(
+                status=em_st,
+                scope=scope,
+                metric="EM",
+                unit="times",
+                currency=currency,
+                has_period_issue=bool(period_issue_msg),
+            )
             ratio_rows.append(
                 make_result_row(
                     company_id=cid,
@@ -212,16 +223,16 @@ def analyze_dupont(
                     unit="times",
                     status=em_st,
                     warning=join_warnings(em_w, vctx.metric_warnings("Financials", row_key, "EM", cid)),
-                    source=src,
+                    source=build_traceable_source(
+                        src, scope=scope, method="dupont_avg_balance", proxy="none", benchmark_eligible=em_elig
+                    ),
                 )
             )
 
-            # Tái sử dụng ROS, ATO, ROE từ financial_ratios.py
             ros_val, ros_st, ros_w = _lookup_metric(ratios_df, cid, year, "ROS")
             ato_val, ato_st, ato_w = _lookup_metric(ratios_df, cid, year, "ATO")
             roe_direct_val, roe_direct_st, roe_direct_w = _lookup_metric(ratios_df, cid, year, "ROE")
 
-            # Tính ROE_DUPONT = ROS * ATO * EM (không làm tròn trung gian)
             roe_dp_raw: Optional[float] = None
             roe_dp_val: Optional[float] = None
             roe_dp_st = STATUS_OK
@@ -248,7 +259,6 @@ def analyze_dupont(
                         roe_dp_val = roe_dp_raw
                         roe_dp_st = STATUS_OK
                     else:
-                        # Lỗi 10: Không khớp ROE trực tiếp -> chặn ok, trả N/A + not_comparable
                         roe_dp_val = None
                         roe_dp_st = STATUS_NOT_COMPARABLE
                         roe_dp_w = (
@@ -256,7 +266,6 @@ def analyze_dupont(
                             f"sai lệch={recon_diff:.3e} > {DUPONT_RECON_ABS_TOL:.0e}; đã chặn khỏi benchmark"
                         )
                 else:
-                    # Lỗi 10: ROE trực tiếp không ở trạng thái ok -> không cho ROE_DUPONT mang status ok
                     recon_ok = False
                     roe_dp_val = None
                     roe_dp_st = STATUS_INVALID_INPUT if roe_direct_st == STATUS_INVALID_INPUT else STATUS_NOT_COMPARABLE
@@ -265,7 +274,6 @@ def analyze_dupont(
                         roe_direct_w,
                     )
             else:
-                # Lỗi 9: Ưu tiên kế thừa invalid_input từ bất kỳ thành phần nào
                 priority = [
                     STATUS_INVALID_INPUT,
                     STATUS_NOT_COMPARABLE,
@@ -280,6 +288,14 @@ def analyze_dupont(
                         roe_dp_w = join_warnings(*(f"{name}: {w}" if w else f"{name} ({p_st})" for name, w in hits))
                         break
 
+            dp_elig = is_benchmark_eligible(
+                status=roe_dp_st,
+                scope=scope,
+                metric="ROE_DUPONT",
+                unit="ratio",
+                currency=currency,
+                has_period_issue=bool(period_issue_msg),
+            ) and (recon_ok is True)
             ratio_rows.append(
                 make_result_row(
                     company_id=cid,
@@ -290,7 +306,9 @@ def analyze_dupont(
                     unit="ratio",
                     status=roe_dp_st,
                     warning=join_warnings(roe_dp_w, vctx.metric_warnings("Financials", row_key, "ROE_DUPONT", cid)),
-                    source=src,
+                    source=build_traceable_source(
+                        src, scope=scope, method="dupont_3f", proxy="none", benchmark_eligible=dp_elig
+                    ),
                 )
             )
 
@@ -312,7 +330,6 @@ def analyze_dupont(
                 }
             )
 
-            # Phân rã biến động ROE YoY bằng thay thế liên hoàn (chỉ khi cả 2 năm đã đối chiếu đạt)
             if (
                 prev_verified is not None
                 and prev_verified["year"] == year - 1
