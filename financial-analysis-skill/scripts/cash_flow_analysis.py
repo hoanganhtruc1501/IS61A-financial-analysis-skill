@@ -1,253 +1,347 @@
 """
-Phân tích dòng tiền (IS61A).
-Khớp schema input_template_hoan_thien.xlsx (operating_cash_flow, investing_cash_flow,
-financing_cash_flow, fx_effect_on_cash, capex) và hỗ trợ alias cũ (cfo, cfi, cff, fx_effect).
-Đủ 5 mã nhóm 6 Formula_Index: ocf_margin, ocf_to_net_income, ocf_to_debt, FCF, capex_to_revenue
-kèm CFO, CFI, CFF để đối chiếu biến động tiền.
-Xuất theo schema 15 cột Ratio_Results (để trống cột benchmark).
+financial-analysis-skill/scripts/cash_flow_analysis.py
+
+Tính 5 mã chỉ tiêu Nhóm 6 (ocf_margin, ocf_to_net_income, ocf_to_debt, FCF,
+capex_to_revenue) + đối chiếu CFO/CFI/CFF và biến động số dư tiền.
+Đồng bộ hoàn toàn 7 mã trạng thái và kết quả từ scripts/validate_data.py.
 """
 
 from __future__ import annotations
 
-import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
-RATIO_RESULT_COLUMNS = [
-    "company_id",
-    "year",
-    "industry_icb_l3",
-    "metric",
-    "value",
-    "unit",
-    "industry_median",
-    "industry_q1",
-    "industry_q3",
-    "peer_count",
-    "peer_set_id",
-    "gap",
-    "status",
-    "warning",
-    "source",
-]
+import numpy as np
+import pandas as pd
 
-
-def _is_missing(val: Any) -> bool:
-    if val is None:
-        return True
-    if isinstance(val, str) and val.strip() == "":
-        return True
-    if isinstance(val, float) and math.isnan(val):
-        return True
-    return False
-
-
-def _to_finite_float(val: Any) -> Optional[float]:
-    if _is_missing(val) or isinstance(val, bool):
-        return None
-    try:
-        num = float(val)
-    except (TypeError, ValueError):
-        return None
-    return num if math.isfinite(num) else None
-
-
-def _parse_field(val: Any) -> Tuple[Optional[float], str]:
-    if _is_missing(val):
-        return None, "missing_input"
-    num = _to_finite_float(val)
-    if num is None:
-        return None, "invalid_input"
-    return num, "ok"
-
-
-def _get_alias(record: Dict[str, Any], primary: str, fallback: str) -> Any:
-    if primary in record and not _is_missing(record.get(primary)):
-        return record.get(primary)
-    return record.get(fallback)
+try:
+    from scripts.financial_ratios import (
+        ANNUAL_FLOW_METRICS,
+        FINANCIAL_MONETARY_COLUMNS,
+        RATIO_RESULTS_COLUMNS,
+        STATUS_INVALID_DENOM,
+        STATUS_INVALID_INPUT,
+        STATUS_MISSING,
+        STATUS_NOT_COMPARABLE,
+        STATUS_OK,
+        STATUS_ZERO_DENOM,
+        extract_validation_inputs,
+        get_row_money_scale_to_vnd,
+        is_blank,
+        join_warnings,
+        make_result_row,
+        normalize_monetary_units,
+        parse_numeric_strict,
+        read_field,
+        resolve_fx_rate_to_vnd,
+        safe_divide,
+    )
+except ImportError:
+    from financial_ratios import (  # type: ignore[no-redef]
+        ANNUAL_FLOW_METRICS,
+        FINANCIAL_MONETARY_COLUMNS,
+        RATIO_RESULTS_COLUMNS,
+        STATUS_INVALID_DENOM,
+        STATUS_INVALID_INPUT,
+        STATUS_MISSING,
+        STATUS_NOT_COMPARABLE,
+        STATUS_OK,
+        STATUS_ZERO_DENOM,
+        extract_validation_inputs,
+        get_row_money_scale_to_vnd,
+        is_blank,
+        join_warnings,
+        make_result_row,
+        normalize_monetary_units,
+        parse_numeric_strict,
+        read_field,
+        resolve_fx_rate_to_vnd,
+        safe_divide,
+    )
 
 
-def _make_row(
-    company_id: str,
-    year: int,
-    industry_icb_l3: str,
-    metric: str,
-    value: Optional[float],
-    unit: str,
-    status: str,
-    warning: str = "",
-    source: str = "",
-) -> Dict[str, Any]:
-    return {
-        "company_id": company_id,
-        "year": year,
-        "industry_icb_l3": industry_icb_l3,
-        "metric": metric,
-        "value": "" if value is None else value,
-        "unit": unit,
-        "industry_median": "",
-        "industry_q1": "",
-        "industry_q3": "",
-        "peer_count": "",
-        "peer_set_id": "",
-        "gap": "",
-        "status": status,
-        "warning": warning,
-        "source": source,
-    }
-
-
-def _safe_ratio(
-    num: Optional[float],
-    num_st: str,
-    den: Optional[float],
-    den_st: str,
+def analyze_cash_flow(
+    financials_df: Optional[pd.DataFrame] = None,
     *,
-    num_name: str,
-    den_name: str,
-    require_pos_den: bool = True,
-) -> Tuple[Optional[float], str, str]:
-    if num_st != "ok":
-        return None, num_st, f"Thiếu/lỗi {num_name} ({num_st})"
-    if den_st != "ok":
-        return None, den_st, f"Thiếu/lỗi {den_name} ({den_st})"
-    if den == 0:
-        return None, "zero_denominator", f"{den_name} bằng 0"
-    if require_pos_den and den < 0:
-        return None, "invalid_denominator", f"{den_name} âm"
-    return num / den, "ok", ""
+    validation_result: Optional[Any] = None,
+    validation_issues: Optional[Any] = None,
+    apply_unit_multiplier: bool = False,
+    money_unit_to_vnd: float = 1.0,
+    target_years: Optional[Sequence[int]] = None,
+    fx_rates_to_vnd: Optional[Dict[Any, float]] = None,
+    recon_rel_tol: float = 1e-4,
+    recon_abs_tol: float = 1e-6,
+) -> Dict[str, pd.DataFrame]:
+    """
+    Phân tích dòng tiền và trả về dict:
+      - "ratios": DataFrame 15 cột chuẩn Ratio_Results (5 mã Nhóm 6).
+      - "summary": DataFrame tổng hợp CFO/CFI/CFF, FCF (gốc & VND) và đối chiếu số dư tiền.
+    """
+    fin_df, _, vctx = extract_validation_inputs(
+        financials_df, None, validation_result, validation_issues
+    )
 
+    if fin_df.empty:
+        return {
+            "ratios": pd.DataFrame(columns=RATIO_RESULTS_COLUMNS),
+            "summary": pd.DataFrame(),
+        }
 
-def compute_cash_flow_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
-    company_id = str(record.get("company_id", ""))
-    year = int(record.get("year", 0))
-    industry = str(record.get("industry_icb_l3", ""))
-    source = str(record.get("source", ""))
-    money_unit = str(record.get("money_unit", record.get("currency_unit", "money")))
+    fin_df, unit_errs = normalize_monetary_units(
+        fin_df, FINANCIAL_MONETARY_COLUMNS, apply_unit_multiplier=apply_unit_multiplier
+    )
 
-    if record.get("not_comparable_flag", False):
-        reason = str(record.get("warning", "Khác phạm vi BCTC, kỳ hoặc đơn vị chưa chuẩn hóa"))
-        return [
-            _make_row(company_id, year, industry, m, None, u, "not_comparable", reason, source)
-            for m, u in [
-                ("CFO", money_unit),
-                ("CFI", money_unit),
-                ("CFF", money_unit),
-                ("ocf_margin", "ratio"),
-                ("ocf_to_net_income", "times"),
-                ("ocf_to_debt", "ratio"),
-                ("FCF", money_unit),
-                ("capex_to_revenue", "ratio"),
-            ]
-        ]
+    target_year_set = set(int(y) for y in target_years) if target_years is not None else None
+    ratio_rows: List[Dict[str, Any]] = []
+    summary_rows: List[Dict[str, Any]] = []
+    seen_keys = set()
 
-    cfo, cfo_st = _parse_field(_get_alias(record, "operating_cash_flow", "cfo"))
-    cfi, cfi_st = _parse_field(_get_alias(record, "investing_cash_flow", "cfi"))
-    cff, cff_st = _parse_field(_get_alias(record, "financing_cash_flow", "cff"))
-    capex_raw, capex_st = _parse_field(record.get("capex"))
-    net_income, ni_st = _parse_field(record.get("net_income"))
-    revenue, rev_st = _parse_field(record.get("revenue"))
+    for idx, row in fin_df.iterrows():
+        cid_raw = row.get("company_id")
+        yr_raw = row.get("year")
+        if is_blank(cid_raw) or is_blank(yr_raw):
+            raise ValueError(f"Dòng {idx} trong Financials thiếu khóa company_id hoặc year.")
+        yr_f, yr_err = parse_numeric_strict(yr_raw)
+        if yr_err is not None or yr_f is None or not float(yr_f).is_integer():
+            raise ValueError(f"Dòng {idx} có year không hợp lệ: {yr_raw!r}")
 
-    total_debt_raw = record.get("total_debt")
-    total_debt, td_st = _parse_field(total_debt_raw)
-    if td_st == "missing_input":
-        sd, sd_st = _parse_field(record.get("short_term_debt"))
-        ld, ld_st = _parse_field(record.get("long_term_debt"))
-        if sd_st == "ok" and ld_st == "ok":
-            total_debt, td_st = sd + ld, "ok"
+        cid = str(cid_raw).strip().upper()
+        year = int(yr_f)
+        if (cid, year) in seen_keys:
+            raise ValueError(f"Trùng khóa (company_id, year) trong Financials: ({cid}, {year})")
+        seen_keys.add((cid, year))
 
-    rows: List[Dict[str, Any]] = [
-        _make_row(company_id, year, industry, "CFO", cfo, money_unit, cfo_st, "" if cfo_st == "ok" else f"CFO {cfo_st}", source),
-        _make_row(company_id, year, industry, "CFI", cfi, money_unit, cfi_st, "" if cfi_st == "ok" else f"CFI {cfi_st}", source),
-        _make_row(company_id, year, industry, "CFF", cff, money_unit, cff_st, "" if cff_st == "ok" else f"CFF {cff_st}", source),
-    ]
+        if target_year_set is not None and year not in target_year_set:
+            continue
 
-    # Đối chiếu biến động tiền nếu đủ cash_begin, cash_end, CFO, CFI, CFF
-    cash_begin, cb_st = _parse_field(record.get("cash_begin"))
-    cash_end, ce_st = _parse_field(record.get("cash_end"))
-    fx_effect, _ = _parse_field(_get_alias(record, "fx_effect_on_cash", "fx_effect"))
-    if cb_st == "ok" and ce_st == "ok" and cfo_st == "ok" and cfi_st == "ok" and cff_st == "ok":
-        delta_cash = cash_end - cash_begin
-        fx = fx_effect if fx_effect is not None else 0.0
-        implied_delta = cfo + cfi + cff + fx
-        if not math.isclose(delta_cash, implied_delta, rel_tol=1e-6, abs_tol=1e-6):
-            recon_warning = (
-                f"Lệch đối chiếu biến động tiền: delta_cash={delta_cash} vs CFO+CFI+CFF(+FX)={implied_delta}"
+        row_key = f"{cid}-{year}"
+        icb = row.get("industry_icb_l3")
+        src = row.get("source")
+        currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
+        period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row)
+        row_codes = vctx.get_row_issue_codes("Financials", row_key, cid)
+
+        unit_block_status = unit_errs.get(idx)
+        if unit_block_status is None:
+            if "INVALID_UNIT" in row_codes:
+                unit_block_status = STATUS_INVALID_INPUT
+            elif "MISSING_UNIT" in row_codes:
+                unit_block_status = STATUS_MISSING
+
+        def rf(col: str):
+            return read_field(row, col, vctx, "Financials", row_key)
+
+        rev, rev_err = rf("revenue")
+        ni, ni_err = rf("net_income")
+        ocf, ocf_err = rf("operating_cash_flow")
+        icf, icf_err = rf("investing_cash_flow")
+        fcf_fin, fcf_fin_err = rf("financing_cash_flow")
+        capex, capex_err = rf("capex")
+        ncf, ncf_err = rf("net_cash_flow")
+        cash_begin, cb_err = rf("cash_begin")
+        cash_end, ce_err = rf("cash_end")
+        cash_bs, cash_bs_err = rf("cash")
+        fx_cash, fx_cash_err = rf("fx_effect_on_cash")
+        total_debt, td_err = rf("total_debt")
+
+        # Suy dẫn total_debt nếu thiếu nhưng có short_term_debt + long_term_debt
+        if total_debt is None and td_err != STATUS_INVALID_INPUT:
+            st_d, st_err = rf("short_term_debt")
+            lt_d, lt_err = rf("long_term_debt")
+            if st_err == STATUS_INVALID_INPUT or lt_err == STATUS_INVALID_INPUT:
+                td_err = STATUS_INVALID_INPUT
+            elif st_d is not None and lt_d is not None:
+                if st_d < 0 or lt_d < 0:
+                    td_err = STATUS_INVALID_INPUT
+                else:
+                    total_debt = st_d + lt_d
+                    td_err = None
+
+        def emit(metric: str, val: Optional[float], unit: str, status: str, warn: Optional[str] = None) -> None:
+            final_val = val
+            final_status = status
+            final_warn = join_warnings(warn, vctx.metric_warnings("Financials", row_key, metric, cid))
+            if period_issue_msg:
+                if metric in ANNUAL_FLOW_METRICS and final_status == STATUS_OK:
+                    final_val = None
+                    final_status = STATUS_NOT_COMPARABLE
+                    final_warn = join_warnings(final_warn, period_issue_msg)
+                elif final_status == STATUS_OK:
+                    final_warn = join_warnings(final_warn, period_issue_msg)
+            ratio_rows.append(
+                make_result_row(
+                    company_id=cid,
+                    year=year,
+                    industry_icb_l3=icb,
+                    metric=metric,
+                    value=final_val,
+                    unit=unit,
+                    status=final_status,
+                    warning=final_warn,
+                    source=src,
+                )
             )
-            for r in rows:
-                if r["metric"] in ("CFO", "CFI", "CFF"):
-                    r["warning"] = (r["warning"] + "; " if r["warning"] else "") + recon_warning
 
-    # 1. ocf_margin = operating_cash_flow / revenue
-    val, st, warn = _safe_ratio(cfo, cfo_st, revenue, rev_st, num_name="operating_cash_flow", den_name="revenue")
-    rows.append(_make_row(company_id, year, industry, "ocf_margin", val, "ratio", st, warn, source))
-
-    # 2. ocf_to_net_income = operating_cash_flow / net_income (LNST <= 0 -> N/A theo financial_formulas.md)
-    val, st, warn = _safe_ratio(cfo, cfo_st, net_income, ni_st, num_name="operating_cash_flow", den_name="net_income", require_pos_den=True)
-    rows.append(_make_row(company_id, year, industry, "ocf_to_net_income", val, "times", st, warn, source))
-
-    # 3. ocf_to_debt = operating_cash_flow / total_debt
-    val, st, warn = _safe_ratio(cfo, cfo_st, total_debt, td_st, num_name="operating_cash_flow", den_name="total_debt", require_pos_den=True)
-    rows.append(_make_row(company_id, year, industry, "ocf_to_debt", val, "ratio", st, warn, source))
-
-    # 4. FCF = operating_cash_flow - capex
-    capex_spend: Optional[float] = None
-    capex_eff_st = capex_st
-    fcf_warn = ""
-    if capex_st == "ok":
-        if capex_raw < 0:
-            if record.get("capex_signed", False):
-                capex_spend = abs(capex_raw)
-                fcf_warn = "CAPEX đầu vào âm đã chuẩn hóa thành chi tiêu dương (abs)"
-            else:
-                capex_eff_st = "invalid_input"
-                fcf_warn = "CAPEX âm bất thường; kiểm tra quy ước dấu trước khi tính FCF"
+        # 1. ocf_margin = operating_cash_flow / revenue
+        if ocf_err == STATUS_INVALID_INPUT or rev_err == STATUS_INVALID_INPUT:
+            emit("ocf_margin", None, "ratio", STATUS_INVALID_INPUT, "operating_cash_flow hoặc revenue không hợp lệ")
+        elif rev is not None and rev < 0:
+            emit("ocf_margin", None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})")
         else:
-            capex_spend = capex_raw
+            v, st, w = safe_divide(ocf, rev, require_positive_denom=True, allow_negative_num=True,
+                                   num_name="operating_cash_flow", denom_name="revenue")
+            emit("ocf_margin", v, "ratio", st, w)
 
-    if cfo_st != "ok":
-        fcf_val, fcf_status, fcf_warn = None, cfo_st, f"Thiếu/lỗi operating_cash_flow ({cfo_st})"
-    elif capex_eff_st != "ok":
-        fcf_val, fcf_status = None, capex_eff_st
-        if not fcf_warn:
-            fcf_warn = f"Thiếu/lỗi capex ({capex_eff_st})"
-    else:
-        fcf_val, fcf_status = cfo - capex_spend, "ok"
+        # 2. ocf_to_net_income = operating_cash_flow / net_income (mẫu số > 0)
+        if ocf_err == STATUS_INVALID_INPUT or ni_err == STATUS_INVALID_INPUT:
+            emit("ocf_to_net_income", None, "times", STATUS_INVALID_INPUT, "operating_cash_flow hoặc net_income không hợp lệ")
+        else:
+            v, st, w = safe_divide(ocf, ni, require_positive_denom=True, allow_negative_num=True,
+                                   num_name="operating_cash_flow", denom_name="net_income")
+            emit("ocf_to_net_income", v, "times", st, w)
 
-    rows.append(_make_row(company_id, year, industry, "FCF", fcf_val, money_unit, fcf_status, fcf_warn, source))
+        # 3. ocf_to_debt = operating_cash_flow / total_debt
+        if ocf_err == STATUS_INVALID_INPUT or td_err == STATUS_INVALID_INPUT:
+            emit("ocf_to_debt", None, "ratio", STATUS_INVALID_INPUT, "operating_cash_flow hoặc total_debt không hợp lệ")
+        elif total_debt is not None and total_debt < 0:
+            emit("ocf_to_debt", None, "ratio", STATUS_INVALID_INPUT, f"total_debt âm bất thường ({total_debt:g})")
+        else:
+            v, st, w = safe_divide(ocf, total_debt, require_positive_denom=True, allow_negative_num=True,
+                                   num_name="operating_cash_flow", denom_name="total_debt")
+            emit("ocf_to_debt", v, "ratio", st, w)
 
-    # 5. capex_to_revenue = capex / revenue
-    val, st, warn = _safe_ratio(capex_spend, capex_eff_st, revenue, rev_st, num_name="capex", den_name="revenue", require_pos_den=True)
-    if st == "ok" and fcf_warn:
-        warn = fcf_warn
-    rows.append(_make_row(company_id, year, industry, "capex_to_revenue", val, "ratio", st, warn, source))
+        # 4. FCF = operating_cash_flow - capex (Lỗi 6: capex < 0 -> invalid_input; Lỗi 7: ngoại tệ thiếu tỷ giá -> not_comparable)
+        fcf_original: Optional[float] = None
+        fcf_ratio_val: Optional[float] = None
+        fcf_st = STATUS_OK
+        fcf_w: Optional[str] = None
+        fcf_unit = "VND"
 
-    return rows
+        if ocf_err == STATUS_INVALID_INPUT or capex_err == STATUS_INVALID_INPUT:
+            fcf_st, fcf_w = STATUS_INVALID_INPUT, "operating_cash_flow hoặc capex không hợp lệ"
+        elif capex is not None and capex < 0:
+            fcf_st, fcf_w = (
+                STATUS_INVALID_INPUT,
+                f"capex âm ({capex:g}) vi phạm quy ước dấu dương trong Data Dictionary (status: invalid_input); không tự đảo dấu",
+            )
+        elif ocf is None or capex is None:
+            fcf_st, fcf_w = STATUS_MISSING, "Thiếu operating_cash_flow hoặc capex (không tự gán capex = 0)"
+        elif unit_block_status is not None:
+            fcf_st, fcf_w = unit_block_status, "Thiếu hoặc sai đơn vị (unit) cho FCF"
+        elif not currency:
+            fcf_original = float(ocf) - float(capex)
+            fcf_st, fcf_w = STATUS_MISSING, "Thiếu currency để xác minh đơn vị FCF"
+        else:
+            fcf_original = float(ocf) - float(capex)
+            if currency == "VND":
+                fcf_ratio_val = fcf_original
+                fcf_st = STATUS_OK
+            else:
+                fx_rate, fx_err = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
+                money_scale, scale_err = get_row_money_scale_to_vnd(row, money_unit_to_vnd)
+                if fx_err == "invalid":
+                    fcf_st, fcf_w = STATUS_INVALID_INPUT, f"Tỷ giá quy đổi {currency}->VND không hợp lệ"
+                elif fx_rate is None:
+                    fcf_st = STATUS_NOT_COMPARABLE
+                    fcf_w = (
+                        f"FCF gốc = {fcf_original:g} {currency} nhưng chưa có tỷ giá xác minh quy đổi sang VND; "
+                        f"đặt N/A (not_comparable) trong Ratio_Results để không trộn đơn vị benchmark"
+                    )
+                elif scale_err is not None or money_scale is None:
+                    fcf_st, fcf_w = scale_err or STATUS_MISSING, "Thiếu/sai đơn vị (unit) khi quy đổi FCF ngoại tệ sang VND"
+                else:
+                    fcf_ratio_val = fcf_original * money_scale * fx_rate
+                    fcf_st = STATUS_OK
+                    fcf_w = f"Đã quy đổi FCF từ {fcf_original:g} {currency} sang VND theo tỷ giá xác minh {fx_rate:g}"
 
+        emit("FCF", fcf_ratio_val, fcf_unit, fcf_st, fcf_w)
 
-def run_cash_flow_batch(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    results: List[Dict[str, Any]] = []
-    for rec in records:
-        results.extend(compute_cash_flow_for_row(rec))
-    return results
+        # 5. capex_to_revenue = capex / revenue (Lỗi 6: capex < 0 -> invalid_input)
+        if capex_err == STATUS_INVALID_INPUT or rev_err == STATUS_INVALID_INPUT:
+            emit("capex_to_revenue", None, "ratio", STATUS_INVALID_INPUT, "capex hoặc revenue không hợp lệ")
+        elif capex is not None and capex < 0:
+            emit(
+                "capex_to_revenue",
+                None,
+                "ratio",
+                STATUS_INVALID_INPUT,
+                f"capex âm ({capex:g}) vi phạm quy ước dấu dương trong Data Dictionary (status: invalid_input)",
+            )
+        elif rev is not None and rev < 0:
+            emit("capex_to_revenue", None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})")
+        else:
+            v, st, w = safe_divide(capex, rev, require_positive_denom=True, allow_negative_num=False,
+                                   num_name="capex", denom_name="revenue")
+            emit("capex_to_revenue", v, "ratio", st, w)
 
+        # Đối chiếu 1: NCF = CFO + CFI + CFF
+        ncf_reconciled: Optional[bool] = None
+        ncf_diff: Optional[float] = None
+        if ncf is not None and ocf is not None and icf is not None and fcf_fin is not None:
+            expected_ncf = ocf + icf + fcf_fin
+            ncf_diff = ncf - expected_ncf
+            tol = max(recon_abs_tol, recon_rel_tol * max(abs(ncf), abs(expected_ncf), abs(ocf)))
+            ncf_reconciled = abs(ncf_diff) <= tol
 
-if __name__ == "__main__":
-    sample = {
-        "company_id": "SIM_CF_FULL",
-        "year": 2025,
-        "industry_icb_l3": "DEMO",
-        "money_unit": "money",
-        "revenue": 1200,
-        "net_income": 120,
-        "total_debt": 500,
-        "operating_cash_flow": 180,
-        "investing_cash_flow": -250,
-        "financing_cash_flow": 100,
-        "capex": 240,
-        "cash_begin": 120,
-        "cash_end": 150,
-        "fx_effect_on_cash": 0,
-        "source": "SIM_CF_FULL",
+        # Đối chiếu 2: cash_end = cash_begin + NCF + fx_effect_on_cash (Lỗi 8: không mặc định fx=0 khi thiếu)
+        fx_verified = (fx_cash_err is None and fx_cash is not None)
+        cash_reconciled: Optional[bool] = None
+        cash_diff: Optional[float] = None
+        cash_recon_status = "insufficient_data"
+        cash_recon_warning: Optional[str] = None
+
+        if cash_end is not None and cash_begin is not None and ncf is not None:
+            if fx_cash_err == STATUS_INVALID_INPUT:
+                cash_reconciled = False
+                cash_recon_status = "invalid_fx_input"
+                cash_recon_warning = "fx_effect_on_cash không hợp lệ; không thể đối chiếu số dư tiền"
+            elif not fx_verified:
+                provisional_diff = cash_end - (cash_begin + ncf)
+                cash_diff = provisional_diff
+                cash_reconciled = False
+                cash_recon_status = "unverified_missing_fx"
+                cash_recon_warning = (
+                    f"Thiếu fx_effect_on_cash (chưa xác minh trong BCTC); không kết luận đối chiếu đầy đủ cash_end "
+                    f"(chênh lệch tạm tính nếu giả định fx=0 là {provisional_diff:g})"
+                )
+            else:
+                expected_ce = cash_begin + ncf + float(fx_cash)
+                cash_diff = cash_end - expected_ce
+                tol = max(recon_abs_tol, recon_rel_tol * max(abs(cash_end), abs(expected_ce)))
+                cash_reconciled = abs(cash_diff) <= tol
+                cash_recon_status = "reconciled" if cash_reconciled else "mismatch"
+                if not cash_reconciled:
+                    cash_recon_warning = f"Lệch đối chiếu số dư tiền: cash_end - (cash_begin + NCF + fx) = {cash_diff:g}"
+
+        bs_cash_diff = (cash_bs - cash_end) if (cash_bs is not None and cash_end is not None) else np.nan
+
+        summary_rows.append(
+            {
+                "company_id": cid,
+                "year": year,
+                "currency": currency or None,
+                "operating_cash_flow": ocf,
+                "investing_cash_flow": icf,
+                "financing_cash_flow": fcf_fin,
+                "capex": capex,
+                "fcf_original": fcf_original,
+                "fcf_vnd": fcf_ratio_val,
+                "fcf_status": fcf_st,
+                "net_cash_flow": ncf,
+                "ncf_diff": ncf_diff,
+                "ncf_reconciled": ncf_reconciled,
+                "cash_begin": cash_begin,
+                "cash_end": cash_end,
+                "fx_effect_on_cash": fx_cash,
+                "fx_verified": fx_verified,
+                "cash_diff": cash_diff,
+                "cash_reconciled": cash_reconciled,
+                "cash_reconciliation_status": cash_recon_status,
+                "cash_reconciliation_warning": cash_recon_warning,
+                "bs_cash_diff": bs_cash_diff,
+            }
+        )
+
+    return {
+        "ratios": pd.DataFrame(ratio_rows, columns=RATIO_RESULTS_COLUMNS),
+        "summary": pd.DataFrame(summary_rows),
     }
-    for r in compute_cash_flow_for_row(sample):
-        print(f"{r['metric']:18s} | value={str(r['value']):12s} | unit={r['unit']:6s} | status={r['status']}")

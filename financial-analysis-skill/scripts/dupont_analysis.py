@@ -1,308 +1,365 @@
-
 """
-Phân tích DuPont 3 yếu tố toàn doanh nghiệp (IS61A).
-Tuân thủ references/dupont_analysis.md, references/financial_formulas.md (mục B.8, D.4)
-và schema 15 cột Ratio_Results trong references/data_dictionary.md.
+financial-analysis-skill/scripts/dupont_analysis.py
+
+Phân tích DuPont 3 nhân tố (EM, ROE_DUPONT = ROS × ATO × EM), tái sử dụng trực tiếp
+ROS, ATO, ROE từ scripts/financial_ratios.py, đối chiếu ROE trực tiếp trong ngưỡng
+<= 1e-10 và phân rã biến động ROE YoY bằng phương pháp thay thế liên hoàn.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-RATIO_RESULT_COLUMNS = [
-    "company_id",
-    "year",
-    "industry_icb_l3",
-    "metric",
-    "value",
-    "unit",
-    "industry_median",
-    "industry_q1",
-    "industry_q3",
-    "peer_count",
-    "peer_set_id",
-    "gap",
-    "status",
-    "warning",
-    "source",
-]
+import numpy as np
+import pandas as pd
 
-ERROR_PRIORITY = {
-    "missing_input": 1,
-    "not_comparable": 2,
-    "invalid_input": 3,
-    "invalid_denominator": 4,
-    "zero_denominator": 5,
-    "ok": 99,
-}
-
-
-def _is_missing(val: Any) -> bool:
-    if val is None:
-        return True
-    if isinstance(val, str) and val.strip() == "":
-        return True
-    if isinstance(val, float) and math.isnan(val):
-        return True
-    return False
-
-
-def _to_finite_float(val: Any) -> Optional[float]:
-    if _is_missing(val) or isinstance(val, bool):
-        return None
-    try:
-        num = float(val)
-    except (TypeError, ValueError):
-        return None
-    return num if math.isfinite(num) else None
-
-
-def _make_row(
-    company_id: str,
-    year: int,
-    industry_icb_l3: str,
-    metric: str,
-    value: Optional[float],
-    unit: str,
-    status: str,
-    warning: str = "",
-    source: str = "",
-) -> Dict[str, Any]:
-    return {
-        "company_id": company_id,
-        "year": year,
-        "industry_icb_l3": industry_icb_l3,
-        "metric": metric,
-        "value": "" if value is None else value,
-        "unit": unit,
-        "industry_median": "",
-        "industry_q1": "",
-        "industry_q3": "",
-        "peer_count": "",
-        "peer_set_id": "",
-        "gap": "",
-        "status": status,
-        "warning": warning,
-        "source": source,
-    }
-
-
-def _pick_priority_status(statuses: List[str]) -> str:
-    non_ok = [s for s in statuses if s != "ok"]
-    if not non_ok:
-        return "ok"
-    return min(non_ok, key=lambda s: ERROR_PRIORITY.get(s, 50))
-
-
-def compute_dupont_for_row(record: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """
-    Tính bộ chỉ tiêu DuPont 3 yếu tố cho 1 doanh nghiệp - 1 năm:
-    Tái sử dụng/tính đối chiếu: ROS, ATO, ROA, ROE
-    Mã mới (mục B.8): EM, ROE_DUPONT
-    """
-    company_id = str(record.get("company_id", ""))
-    year = int(record.get("year", 0))
-    industry = str(record.get("industry_icb_l3", ""))
-    source = str(record.get("source", ""))
-
-    if record.get("not_comparable_flag", False):
-        reason = str(record.get("warning", "Khác phạm vi BCTC, kỳ hoặc đơn vị chưa chuẩn hóa"))
-        return [
-            _make_row(company_id, year, industry, m, None, u, "not_comparable", reason, source)
-            for m, u in [
-                ("ROS", "ratio"),
-                ("ATO", "times"),
-                ("EM", "times"),
-                ("ROA", "ratio"),
-                ("ROE_DUPONT", "ratio"),
-                ("ROE", "ratio"),
-            ]
-        ]
-
-    raw_fields = {
-        "revenue": record.get("revenue"),
-        "net_income": record.get("net_income"),
-        "assets_begin": record.get("assets_begin"),
-        "assets_end": record.get("assets_end"),
-        "equity_begin": record.get("equity_begin"),
-        "equity_end": record.get("equity_end"),
-    }
-
-    parsed: Dict[str, Optional[float]] = {}
-    field_state: Dict[str, str] = {}
-    for k, v in raw_fields.items():
-        if _is_missing(v):
-            parsed[k] = None
-            field_state[k] = "missing_input"
-        else:
-            num = _to_finite_float(v)
-            if num is None:
-                parsed[k] = None
-                field_state[k] = "invalid_input"
-            else:
-                parsed[k] = num
-                field_state[k] = "ok"
-
-    avg_assets: Optional[float] = None
-    avg_assets_state = "ok"
-    if field_state["assets_begin"] != "ok" or field_state["assets_end"] != "ok":
-        avg_assets_state = _pick_priority_status([field_state["assets_begin"], field_state["assets_end"]])
-    else:
-        avg_assets = (parsed["assets_begin"] + parsed["assets_end"]) / 2.0
-
-    avg_equity: Optional[float] = None
-    avg_equity_state = "ok"
-    equity_sign_changed = False
-    if field_state["equity_begin"] != "ok" or field_state["equity_end"] != "ok":
-        avg_equity_state = _pick_priority_status([field_state["equity_begin"], field_state["equity_end"]])
-    else:
-        avg_equity = (parsed["equity_begin"] + parsed["equity_end"]) / 2.0
-        if (parsed["equity_begin"] < 0 < parsed["equity_end"]) or (
-            parsed["equity_end"] < 0 < parsed["equity_begin"]
-        ):
-            equity_sign_changed = True
-
-    abnormal_assets = (
-        field_state["assets_begin"] == "ok"
-        and field_state["assets_end"] == "ok"
-        and avg_assets is not None
-        and avg_assets > 0
-        and (parsed["assets_begin"] < 0 or parsed["assets_end"] < 0)
+try:
+    from scripts.financial_ratios import (
+        FINANCIAL_MONETARY_COLUMNS,
+        RATIO_RESULTS_COLUMNS,
+        STATUS_INVALID_DENOM,
+        STATUS_INVALID_INPUT,
+        STATUS_MISSING,
+        STATUS_NOT_COMPARABLE,
+        STATUS_OK,
+        STATUS_ZERO_DENOM,
+        calculate_financial_ratios,
+        compute_average,
+        extract_validation_inputs,
+        is_blank,
+        join_warnings,
+        make_result_row,
+        normalize_monetary_units,
+        parse_numeric_strict,
+        read_field,
+        safe_divide,
+    )
+except ImportError:
+    from financial_ratios import (  # type: ignore[no-redef]
+        FINANCIAL_MONETARY_COLUMNS,
+        RATIO_RESULTS_COLUMNS,
+        STATUS_INVALID_DENOM,
+        STATUS_INVALID_INPUT,
+        STATUS_MISSING,
+        STATUS_NOT_COMPARABLE,
+        STATUS_OK,
+        STATUS_ZERO_DENOM,
+        calculate_financial_ratios,
+        compute_average,
+        extract_validation_inputs,
+        is_blank,
+        join_warnings,
+        make_result_row,
+        normalize_monetary_units,
+        parse_numeric_strict,
+        read_field,
+        safe_divide,
     )
 
-    # 1. ROS = net_income / revenue
-    ros_val, ros_status, ros_warn = None, "ok", ""
-    if field_state["net_income"] != "ok" or field_state["revenue"] != "ok":
-        ros_status = _pick_priority_status([field_state["net_income"], field_state["revenue"]])
-        ros_warn = "Thiếu hoặc sai định dạng net_income/revenue"
-    elif parsed["revenue"] < 0:
-        ros_status = "invalid_denominator"
-        ros_warn = "Doanh thu (revenue) âm"
-    elif parsed["revenue"] == 0:
-        ros_status = "zero_denominator"
-        ros_warn = "Doanh thu (revenue) bằng 0"
-    else:
-        ros_val = parsed["net_income"] / parsed["revenue"]
+DUPONT_RECON_ABS_TOL: float = 1e-10
 
-    # 2. ATO = revenue / avg_assets
-    ato_val, ato_status, ato_warn = None, "ok", ""
-    if field_state["revenue"] != "ok" or avg_assets_state != "ok":
-        ato_status = _pick_priority_status([field_state["revenue"], avg_assets_state])
-        ato_warn = "Thiếu hoặc sai định dạng revenue/assets"
-    elif parsed["revenue"] < 0:
-        ato_status = "invalid_input"
-        ato_warn = "Doanh thu (revenue) âm"
-    elif avg_assets < 0:
-        ato_status = "invalid_denominator"
-        ato_warn = "avg_assets âm"
-    elif avg_assets == 0:
-        ato_status = "zero_denominator"
-        ato_warn = "avg_assets bằng 0"
-    elif abnormal_assets:
-        ato_status = "invalid_input"
-        ato_warn = "Số dư tài sản đầu/cuối kỳ âm bất thường dù avg_assets > 0"
-    else:
-        ato_val = parsed["revenue"] / avg_assets
 
-    # 3. EM = avg_assets / avg_equity
-    em_val, em_status, em_warn = None, "ok", ""
-    if avg_assets_state != "ok" or avg_equity_state != "ok":
-        em_status = _pick_priority_status([avg_assets_state, avg_equity_state])
-        em_warn = "Thiếu hoặc sai định dạng assets/equity"
-    elif avg_assets <= 0:
-        em_status = "invalid_input"
-        em_warn = "avg_assets <= 0 không hợp lệ khi tính EM"
-    elif avg_equity == 0:
-        em_status = "zero_denominator"
-        em_warn = "avg_equity bằng 0"
-    elif avg_equity < 0:
-        em_status = "invalid_denominator"
-        em_warn = "avg_equity âm"
-    elif equity_sign_changed:
-        em_status = "not_comparable"
-        em_warn = "VCSH đầu/cuối kỳ đổi dấu dù bình quân dương; để trống value chuẩn và loại khỏi benchmark (not_comparable)"
-    else:
-        em_val = avg_assets / avg_equity
-
-    # 4. ROA trực tiếp = net_income / avg_assets (độc lập với lỗi của ROS/DuPont)
-    roa_val, roa_status, roa_warn = None, "ok", ""
-    if field_state["net_income"] != "ok" or avg_assets_state != "ok":
-        roa_status = _pick_priority_status([field_state["net_income"], avg_assets_state])
-        roa_warn = "Thiếu hoặc sai định dạng net_income/assets"
-    elif avg_assets < 0:
-        roa_status = "invalid_denominator"
-        roa_warn = "avg_assets âm"
-    elif avg_assets == 0:
-        roa_status = "zero_denominator"
-        roa_warn = "avg_assets bằng 0"
-    else:
-        roa_val = parsed["net_income"] / avg_assets
-
-    # 5. ROE trực tiếp = net_income / avg_equity
-    roe_val, roe_status, roe_warn = None, "ok", ""
-    if field_state["net_income"] != "ok" or avg_equity_state != "ok":
-        roe_status = _pick_priority_status([field_state["net_income"], avg_equity_state])
-        roe_warn = "Thiếu hoặc sai định dạng net_income/equity"
-    elif avg_equity == 0:
-        roe_status = "zero_denominator"
-        roe_warn = "avg_equity bằng 0"
-    elif avg_equity < 0:
-        roe_status = "invalid_denominator"
-        roe_warn = "avg_equity âm"
-    elif equity_sign_changed:
-        roe_status = "not_comparable"
-        roe_warn = "VCSH đầu/cuối kỳ đổi dấu dù bình quân dương; để trống value chuẩn và loại khỏi benchmark (not_comparable)"
-    else:
-        roe_val = parsed["net_income"] / avg_equity
-
-    # 6. ROE_DUPONT = ROS * ATO * EM
-    roe_dp_val, roe_dp_status, roe_dp_warn = None, "ok", ""
-    component_statuses = [ros_status, ato_status, em_status]
-    if any(s != "ok" for s in component_statuses):
-        roe_dp_status = _pick_priority_status(component_statuses)
-        if equity_sign_changed:
-            roe_dp_warn = "VCSH đầu/cuối kỳ đổi dấu dù bình quân dương; để trống value chuẩn và loại khỏi benchmark (not_comparable)"
-        else:
-            roe_dp_warn = f"Thành phần không hợp lệ (ROS={ros_status}, ATO={ato_status}, EM={em_status})"
-    else:
-        roe_dp_val = ros_val * ato_val * em_val
-        if roe_val is not None and not math.isclose(roe_val, roe_dp_val, rel_tol=1e-10, abs_tol=1e-10):
-            roe_dp_warn = f"Cảnh báo lệch kiểm tra chéo: ROE={roe_val} vs ROE_DUPONT={roe_dp_val}"
-
-    if roa_status == "ok" and ros_status == "ok" and ato_status == "ok":
-        if not math.isclose(roa_val, ros_val * ato_val, rel_tol=1e-10, abs_tol=1e-10):
-            roa_warn = f"Cảnh báo lệch kiểm tra chéo: ROA={roa_val} vs ROS*ATO={ros_val * ato_val}"
-
-    return [
-        _make_row(company_id, year, industry, "ROS", ros_val, "ratio", ros_status, ros_warn, source),
-        _make_row(company_id, year, industry, "ATO", ato_val, "times", ato_status, ato_warn, source),
-        _make_row(company_id, year, industry, "EM", em_val, "times", em_status, em_warn, source),
-        _make_row(company_id, year, industry, "ROA", roa_val, "ratio", roa_status, roa_warn, source),
-        _make_row(company_id, year, industry, "ROE_DUPONT", roe_dp_val, "ratio", roe_dp_status, roe_dp_warn, source),
-        _make_row(company_id, year, industry, "ROE", roe_val, "ratio", roe_status, roe_warn, source),
+def _lookup_metric(
+    ratios_df: pd.DataFrame,
+    company_id: str,
+    year: int,
+    metric: str,
+) -> Tuple[Optional[float], str, Optional[str]]:
+    if ratios_df is None or ratios_df.empty:
+        return None, STATUS_MISSING, f"Thiếu kết quả {metric}"
+    sub = ratios_df[
+        (ratios_df["company_id"].astype(str).str.strip().str.upper() == company_id)
+        & (pd.to_numeric(ratios_df["year"], errors="coerce") == int(year))
+        & (ratios_df["metric"] == metric)
     ]
+    if sub.empty:
+        return None, STATUS_MISSING, f"Không tìm thấy {metric} trong ratios_df"
+    if len(sub) > 1:
+        return None, STATUS_NOT_COMPARABLE, f"Trùng nhiều bản ghi cho ({company_id}, {year}, {metric})"
+    rec = sub.iloc[0]
+    st = str(rec.get("status", STATUS_MISSING)).strip()
+    warn = None if is_blank(rec.get("warning")) else str(rec.get("warning"))
+    if st != STATUS_OK:
+        return None, st, warn
+    val, err = parse_numeric_strict(rec.get("value"))
+    if err != None or val is None:
+        return None, STATUS_INVALID_INPUT, join_warnings(warn, f"Giá trị {metric} không hợp lệ trong ratios_df")
+    return val, STATUS_OK, warn
 
 
-def run_dupont_batch(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    results: List[Dict[str, Any]] = []
-    for rec in records:
-        results.extend(compute_dupont_for_row(rec))
-    return results
+def analyze_dupont(
+    financials_df: Optional[pd.DataFrame] = None,
+    *,
+    ratios_df: Optional[pd.DataFrame] = None,
+    validation_result: Optional[Any] = None,
+    validation_issues: Optional[Any] = None,
+    apply_unit_multiplier: bool = False,
+    target_years: Optional[Sequence[int]] = None,
+) -> Dict[str, pd.DataFrame]:
+    """
+    Tính EM và ROE_DUPONT (2 mã Nhóm 8), đối chiếu với ROE trực tiếp (<= 1e-10)
+    và phân rã biến động ROE YoY theo phương pháp thay thế liên hoàn.
+    """
+    fin_df, _, vctx = extract_validation_inputs(
+        financials_df, None, validation_result, validation_issues
+    )
 
+    if fin_df.empty:
+        return {
+            "ratios": pd.DataFrame(columns=RATIO_RESULTS_COLUMNS),
+            "summary": pd.DataFrame(),
+            "decomposition": pd.DataFrame(),
+        }
 
-if __name__ == "__main__":
-    sim_full = {
-        "company_id": "SIM_DUPONT_FULL",
-        "year": 2025,
-        "industry_icb_l3": "DEMO",
-        "revenue": 1200,
-        "net_income": 120,
-        "assets_begin": 1400,
-        "assets_end": 1600,
-        "equity_begin": 550,
-        "equity_end": 650,
-        "source": "SIM_DUPONT_FULL",
+    fin_df, _ = normalize_monetary_units(
+        fin_df, FINANCIAL_MONETARY_COLUMNS, apply_unit_multiplier=apply_unit_multiplier
+    )
+
+    if ratios_df is None:
+        ratios_df = calculate_financial_ratios(
+            fin_df,
+            validation_issues=validation_issues if validation_issues is not None else (
+                validation_result.issues if (validation_result is not None and hasattr(validation_result, "issues")) else None
+            ),
+            apply_unit_multiplier=False,
+            target_years=target_years,
+        )
+
+    company_year_rows: Dict[str, Dict[int, pd.Series]] = {}
+    for idx, row in fin_df.iterrows():
+        cid_raw = row.get("company_id")
+        yr_raw = row.get("year")
+        if is_blank(cid_raw) or is_blank(yr_raw):
+            raise ValueError(f"Dòng {idx} trong Financials thiếu khóa company_id hoặc year.")
+        yr_f, yr_err = parse_numeric_strict(yr_raw)
+        if yr_err is not None or yr_f is None or not float(yr_f).is_integer():
+            raise ValueError(f"Dòng {idx} có year không hợp lệ: {yr_raw!r}")
+        cid = str(cid_raw).strip().upper()
+        year = int(yr_f)
+        if year in company_year_rows.setdefault(cid, {}):
+            raise ValueError(f"Trùng khóa (company_id, year) trong Financials: ({cid}, {year})")
+        company_year_rows[cid][year] = row
+
+    target_year_set = set(int(y) for y in target_years) if target_years is not None else None
+    ratio_rows: List[Dict[str, Any]] = []
+    summary_rows: List[Dict[str, Any]] = []
+    decomp_rows: List[Dict[str, Any]] = []
+
+    for cid, year_map in company_year_rows.items():
+        years = [y for y in sorted(year_map.keys()) if (target_year_set is None or y in target_year_set)]
+        prev_verified: Optional[Dict[str, Any]] = None
+
+        for year in years:
+            row = year_map[year]
+            row_key = f"{cid}-{year}"
+            icb = row.get("industry_icb_l3")
+            src = row.get("source")
+            scope = "" if is_blank(row.get("statement_scope")) else str(row.get("statement_scope")).strip().lower()
+            period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row)
+
+            # Đọc tài sản & VCSH đầu/cuối kỳ có kiểm tra invalid_input (Lỗi 9)
+            a_beg, a_beg_err = read_field(row, "assets_begin", vctx, "Financials", row_key)
+            a_end, a_end_err = read_field(row, "assets_end", vctx, "Financials", row_key)
+            e_beg, e_beg_err = read_field(row, "equity_begin", vctx, "Financials", row_key)
+            e_end, e_end_err = read_field(row, "equity_end", vctx, "Financials", row_key)
+
+            # Tính EM = avg_assets / avg_equity
+            em_val: Optional[float] = None
+            em_st = STATUS_OK
+            em_w: Optional[str] = None
+
+            if a_beg_err == STATUS_INVALID_INPUT or a_end_err == STATUS_INVALID_INPUT:
+                em_st, em_w = STATUS_INVALID_INPUT, "assets_begin hoặc assets_end không hợp lệ"
+            elif e_beg_err == STATUS_INVALID_INPUT or e_end_err == STATUS_INVALID_INPUT:
+                em_st, em_w = STATUS_INVALID_INPUT, "equity_begin hoặc equity_end không hợp lệ"
+            else:
+                avg_assets, aa_st, aa_w = compute_average(
+                    a_beg, a_end, field_label="tài sản", allow_negative_components=False
+                )
+                avg_equity, ae_st, ae_w = compute_average(
+                    e_beg, e_end, field_label="VCSH", allow_negative_components=True, check_sign_flip=True
+                )
+
+                if aa_st != STATUS_OK:
+                    em_st, em_w = aa_st, aa_w
+                elif avg_assets is not None and avg_assets <= 0:
+                    em_st, em_w = STATUS_INVALID_INPUT, f"Tài sản bình quân <= 0 bất thường ({avg_assets:g})"
+                elif ae_st != STATUS_OK:
+                    em_st, em_w = ae_st, ae_w
+                else:
+                    em_val, em_st, em_w = safe_divide(
+                        avg_assets,
+                        avg_equity,
+                        require_positive_denom=True,
+                        allow_negative_num=False,
+                        num_name="avg_assets",
+                        denom_name="avg_equity",
+                    )
+
+            if period_issue_msg and em_st == STATUS_OK:
+                em_val = None
+                em_st = STATUS_NOT_COMPARABLE
+                em_w = join_warnings(em_w, period_issue_msg)
+
+            ratio_rows.append(
+                make_result_row(
+                    company_id=cid,
+                    year=year,
+                    industry_icb_l3=icb,
+                    metric="EM",
+                    value=em_val,
+                    unit="times",
+                    status=em_st,
+                    warning=join_warnings(em_w, vctx.metric_warnings("Financials", row_key, "EM", cid)),
+                    source=src,
+                )
+            )
+
+            # Tái sử dụng ROS, ATO, ROE từ financial_ratios.py
+            ros_val, ros_st, ros_w = _lookup_metric(ratios_df, cid, year, "ROS")
+            ato_val, ato_st, ato_w = _lookup_metric(ratios_df, cid, year, "ATO")
+            roe_direct_val, roe_direct_st, roe_direct_w = _lookup_metric(ratios_df, cid, year, "ROE")
+
+            # Tính ROE_DUPONT = ROS * ATO * EM (không làm tròn trung gian)
+            roe_dp_raw: Optional[float] = None
+            roe_dp_val: Optional[float] = None
+            roe_dp_st = STATUS_OK
+            roe_dp_w: Optional[str] = None
+            recon_diff: Optional[float] = None
+            recon_ok: Optional[bool] = None
+
+            comp_statuses = [
+                ("ROS", ros_st, ros_w),
+                ("ATO", ato_st, ato_w),
+                ("EM", em_st, em_w),
+            ]
+
+            if all(st == STATUS_OK for _, st, _ in comp_statuses):
+                roe_dp_raw = float(ros_val) * float(ato_val) * float(em_val)
+                if not math.isfinite(roe_dp_raw):
+                    roe_dp_st = STATUS_INVALID_INPUT
+                    roe_dp_w = "ROE_DUPONT tính toán không hữu hạn"
+                    recon_ok = False
+                elif roe_direct_st == STATUS_OK and roe_direct_val is not None:
+                    recon_diff = abs(roe_dp_raw - float(roe_direct_val))
+                    recon_ok = recon_diff <= DUPONT_RECON_ABS_TOL
+                    if recon_ok:
+                        roe_dp_val = roe_dp_raw
+                        roe_dp_st = STATUS_OK
+                    else:
+                        # Lỗi 10: Không khớp ROE trực tiếp -> chặn ok, trả N/A + not_comparable
+                        roe_dp_val = None
+                        roe_dp_st = STATUS_NOT_COMPARABLE
+                        roe_dp_w = (
+                            f"ROE_DUPONT ({roe_dp_raw:.10f}) không khớp ROE trực tiếp ({float(roe_direct_val):.10f}), "
+                            f"sai lệch={recon_diff:.3e} > {DUPONT_RECON_ABS_TOL:.0e}; đã chặn khỏi benchmark"
+                        )
+                else:
+                    # Lỗi 10: ROE trực tiếp không ở trạng thái ok -> không cho ROE_DUPONT mang status ok
+                    recon_ok = False
+                    roe_dp_val = None
+                    roe_dp_st = STATUS_INVALID_INPUT if roe_direct_st == STATUS_INVALID_INPUT else STATUS_NOT_COMPARABLE
+                    roe_dp_w = join_warnings(
+                        f"Không thể đối chiếu ROE_DUPONT vì ROE trực tiếp có trạng thái {roe_direct_st}",
+                        roe_direct_w,
+                    )
+            else:
+                # Lỗi 9: Ưu tiên kế thừa invalid_input từ bất kỳ thành phần nào
+                priority = [
+                    STATUS_INVALID_INPUT,
+                    STATUS_NOT_COMPARABLE,
+                    STATUS_INVALID_DENOM,
+                    STATUS_ZERO_DENOM,
+                    STATUS_MISSING,
+                ]
+                for p_st in priority:
+                    hits = [(name, w) for name, st, w in comp_statuses if st == p_st]
+                    if hits:
+                        roe_dp_st = p_st
+                        roe_dp_w = join_warnings(*(f"{name}: {w}" if w else f"{name} ({p_st})" for name, w in hits))
+                        break
+
+            ratio_rows.append(
+                make_result_row(
+                    company_id=cid,
+                    year=year,
+                    industry_icb_l3=icb,
+                    metric="ROE_DUPONT",
+                    value=roe_dp_val,
+                    unit="ratio",
+                    status=roe_dp_st,
+                    warning=join_warnings(roe_dp_w, vctx.metric_warnings("Financials", row_key, "ROE_DUPONT", cid)),
+                    source=src,
+                )
+            )
+
+            summary_rows.append(
+                {
+                    "company_id": cid,
+                    "year": year,
+                    "statement_scope": scope or None,
+                    "ROS": ros_val,
+                    "ATO": ato_val,
+                    "EM": em_val,
+                    "ROE_DUPONT_raw": roe_dp_raw,
+                    "ROE_DUPONT": roe_dp_val,
+                    "ROE_direct": roe_direct_val,
+                    "recon_diff": recon_diff,
+                    "recon_ok": recon_ok,
+                    "status": roe_dp_st,
+                    "warning": roe_dp_w,
+                }
+            )
+
+            # Phân rã biến động ROE YoY bằng thay thế liên hoàn (chỉ khi cả 2 năm đã đối chiếu đạt)
+            if (
+                prev_verified is not None
+                and prev_verified["year"] == year - 1
+                and roe_dp_st == STATUS_OK
+                and recon_ok is True
+                and prev_verified["scope"] == scope
+            ):
+                ros0, ato0, em0, roe0 = (
+                    prev_verified["ROS"],
+                    prev_verified["ATO"],
+                    prev_verified["EM"],
+                    prev_verified["ROE_DUPONT"],
+                )
+                ros1, ato1, em1, roe1 = float(ros_val), float(ato_val), float(em_val), float(roe_dp_val)
+                delta_ros = (ros1 - ros0) * ato0 * em0
+                delta_ato = ros1 * (ato1 - ato0) * em0
+                delta_em = ros1 * ato1 * (em1 - em0)
+                total_delta = roe1 - roe0
+                decomp_rows.append(
+                    {
+                        "company_id": cid,
+                        "year_from": year - 1,
+                        "year_to": year,
+                        "roe_from": roe0,
+                        "roe_to": roe1,
+                        "delta_roe": total_delta,
+                        "effect_ros": delta_ros,
+                        "effect_ato": delta_ato,
+                        "effect_em": delta_em,
+                        "check_diff": abs((delta_ros + delta_ato + delta_em) - total_delta),
+                    }
+                )
+
+            if roe_dp_st == STATUS_OK and recon_ok is True:
+                prev_verified = {
+                    "year": year,
+                    "scope": scope,
+                    "ROS": float(ros_val),
+                    "ATO": float(ato_val),
+                    "EM": float(em_val),
+                    "ROE_DUPONT": float(roe_dp_val),
+                }
+            else:
+                prev_verified = None
+
+    return {
+        "ratios": pd.DataFrame(ratio_rows, columns=RATIO_RESULTS_COLUMNS),
+        "summary": pd.DataFrame(summary_rows),
+        "decomposition": pd.DataFrame(decomp_rows),
     }
-    for r in compute_dupont_for_row(sim_full):
-        print(f"{r['metric']:10s} | value={str(r['value']):8s} | unit={r['unit']:5s} | status={r['status']}")

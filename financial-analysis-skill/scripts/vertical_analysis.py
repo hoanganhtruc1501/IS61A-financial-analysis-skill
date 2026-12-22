@@ -1,5 +1,5 @@
-"""Phân tích báo cáo tài chính theo chiều dọc / Common-size (Vertical Analysis — IS61A).
 
+work/advanced-analysis
 Triển khai đúng đặc tả tại:
 - references/vertical_analysis.md
 - references/financial_formulas.md (Mục B.10)
@@ -704,3 +704,4 @@ if __name__ == "__main__":
     }])
     out = run_vertical_analysis(sim_df)
     print(out[["company_id", "year", "metric", "value", "unit", "status"]].to_string(index=False))
+

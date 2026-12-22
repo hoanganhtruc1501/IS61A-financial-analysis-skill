@@ -1,5 +1,4 @@
-"""Phân tích báo cáo tài chính theo chiều ngang (Horizontal Analysis — IS61A).
-
+work/advanced-analysis
 Triển khai đúng đặc tả tại:
 - references/horizontal_analysis.md
 - references/financial_formulas.md (Mục B.10)
@@ -902,3 +901,4 @@ if __name__ == "__main__":
     ])
     out = run_horizontal_analysis(sim_df, items=["revenue", "assets_end", "operating_cash_flow"], base_year=2021)
     print(out[out["year"] == 2025][["company_id", "year", "metric", "value", "unit", "status", "source"]].to_string(index=False))
+

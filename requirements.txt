@@ -1,1 +1,17 @@
+# IS61A Financial Analysis Skill - shared Python dependencies
+# Python 3.10-3.12 recommended; install from repository root:
+# python -m pip install -r requirements.txt
 
+# Data processing and financial analysis
+pandas>=2.0,<3
+numpy>=1.26,<2
+
+# Excel input, validation and output
+openpyxl>=3.1.2,<4
+
+# CAPM regression and statistical diagnostics
+scipy>=1.11,<2
+statsmodels>=0.14,<0.15
+
+# Automated testing
+pytest>=7,<9

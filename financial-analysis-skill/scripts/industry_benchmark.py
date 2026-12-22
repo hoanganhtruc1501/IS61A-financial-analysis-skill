@@ -1,5 +1,4 @@
-"""So sánh trung vị mẫu / cùng ngành (Industry Benchmarking — IS61A).
-
+work/advanced-analysis
 Triển khai đúng đặc tả tại:
 - references/industry_benchmark.md (v1.2)
 - references/financial_formulas.md (Mục C)
@@ -1140,3 +1139,4 @@ if __name__ == "__main__":
     print(bundle["benchmark_combined"][["peer_set_id", "peer_count", "industry_q1", "industry_median", "industry_q3", "status"]].to_string(index=False))
     print("\n=== Ratio_Results (4 DN fixed ex-TMS: ALL 5 companies have peer_count=4) ===")
     print(bundle["ratio_results_4dn_ex_target"][["company_id", "value", "industry_median", "peer_count", "peer_set_id", "gap"]].to_string(index=False))
+
