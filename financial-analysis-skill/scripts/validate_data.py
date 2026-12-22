@@ -300,6 +300,83 @@ def _check_tie_out(
         )
 
 
+FIELD_BLOCKED_METRICS: Dict[str, Dict[str, str]] = {
+    "Financials": {
+        "company_id": "all_metrics",
+        "year": "all_metrics",
+        "currency": "FCF,PB,money_benchmarks",
+        "unit": "all_money_metrics",
+        "source": "audit_traceability",
+        "statement_scope": "cross_company_benchmark",
+        "revenue": "ROS,ATO,revenue_growth,DSO",
+        "net_income": "ROS,ROA,ROE,EPS",
+        "operating_cash_flow": "ocf_margin,ocf_to_net_income,FCF",
+        "assets_end": "ROA,ATO,liabilities_to_assets",
+        "equity_end": "ROE,debt_to_equity,PB",
+    },
+    "Market_Monthly": {
+        "company_id": "CAPM",
+        "period_month": "CAPM",
+        "adjusted_close": "CAPM_stock_return",
+        "stock_return": "CAPM_alpha,CAPM_beta",
+        "market_index_id": "CAPM_benchmark",
+        "market_return": "CAPM_beta,CAPM_R2",
+        "risk_free_rate": "CAPM_excess_returns",
+        "source": "CAPM_audit_traceability",
+    },
+    "Transport_Operations": {
+        "company_id": "industry_specific_ratios",
+        "year": "industry_specific_ratios",
+        "segment_id": "segment_margin,port_utilization",
+        "unit": "segment_margin,fuel_cost_ratio",
+        "source": "ops_audit_traceability",
+    },
+    "Sources": {
+        "dataset": "audit_traceability",
+        "record_key": "audit_traceability",
+        "field_name": "audit_traceability",
+        "source_url": "audit_traceability",
+        "access_date": "audit_traceability",
+    },
+}
+
+BLOCKING_LEVEL_B_FIELDS: Dict[str, Set[str]] = {
+    "Financials": {"company_id", "year", "currency", "unit"},
+    "Market_Monthly": {"company_id", "period_month"},
+    "Transport_Operations": {"company_id", "year", "segment_id"},
+    "Sources": {"dataset", "record_key", "field_name"},
+}
+
+
+def _check_level_b_fields(
+    issues: List[ValidationIssue],
+    sheet_name: str,
+    row_key: str,
+    row: pd.Series,
+    req_fields: Set[str],
+    mode: str,
+    row_has_data: bool = True,
+) -> None:
+    if not req_fields or not row_has_data:
+        return
+    blocking_set = BLOCKING_LEVEL_B_FIELDS.get(sheet_name, set())
+    metric_map = FIELD_BLOCKED_METRICS.get(sheet_name, {})
+    for req_f in sorted(req_fields):
+        if req_f in row.index and _is_blank(row.get(req_f)):
+            sev = "ERROR" if (mode == "data" and req_f in blocking_set) else "WARNING"
+            affected = metric_map.get(req_f, "")
+            _add_issue(
+                issues,
+                sev,
+                "MISSING_REQUIRED_FIELD",
+                sheet_name,
+                row_key,
+                req_f,
+                f"Thiếu trường bắt buộc (level B) {req_f} trong {sheet_name}.",
+                affected_metrics=affected,
+            )
+
+
 def validate_workbook(
     workbook_path: str | Path,
     strict_required_sheets: bool = True,
@@ -475,7 +552,7 @@ def validate_workbook(
 
         curr = row.get("currency")
         if _is_blank(curr):
-            _add_issue(issues, missing_meta_sev, "MISSING_CURRENCY", "Financials", row_key, "currency", "Thiếu currency trong Financials.")
+            _add_issue(issues, missing_meta_sev, "MISSING_CURRENCY", "Financials", row_key, "currency", "Thiếu currency trong Financials.", affected_metrics="FCF,PB,money_benchmarks")
             curr_norm = ""
         else:
             curr_norm = str(curr).strip().upper()
@@ -486,7 +563,7 @@ def validate_workbook(
 
         unit_val: Optional[int] = None
         if _is_blank(row.get("unit")):
-            _add_issue(issues, missing_meta_sev, "MISSING_UNIT", "Financials", row_key, "unit", "Thiếu unit trong Financials.")
+            _add_issue(issues, missing_meta_sev, "MISSING_UNIT", "Financials", row_key, "unit", "Thiếu unit trong Financials.", affected_metrics="all_money_metrics")
         else:
             f_u, err_u = _to_finite_float(row.get("unit"))
             if err_u or f_u is None or int(f_u) not in VALID_UNITS or float(f_u) != int(f_u):
@@ -721,6 +798,7 @@ def validate_workbook(
                 _add_issue(issues, "WARNING", "INVALID_NUMERIC_INPUT", "Market_Monthly", row_key, ncol, f"Giá trị không hợp lệ tại {ncol}: {raw_v!r}; đã đặt None.", "CAPM")
 
         has_any_mkt_data = any(not _is_blank(row.get(c)) for c in ("adjusted_close", "stock_return", "market_return", "risk_free_rate"))
+        _check_level_b_fields(issues, "Market_Monthly", row_key, row, req_fields_by_sheet.get("Market_Monthly", set()), mode, row_has_data=has_any_mkt_data or bool(cid or pm))
         if has_any_mkt_data and _is_blank(row.get("source")):
             _add_issue(issues, "WARNING", "MISSING_SOURCE", "Market_Monthly", row_key, "source", "Thiếu nguồn cho dòng Market_Monthly có dữ liệu.", "CAPM")
 
@@ -745,6 +823,7 @@ def validate_workbook(
         row_key = f"{cid or f'row_{idx+2}'}-{yr_val or 'NA'}-{seg or 'NO_SEG'}"
 
         has_seg_data = any(not _is_blank(row.get(c)) for c in TRANSPORT_OPS_DATA_FIELDS)
+        _check_level_b_fields(issues, "Transport_Operations", row_key, row, req_fields_by_sheet.get("Transport_Operations", set()), mode, row_has_data=has_seg_data)
         if has_seg_data and not (cid and yr_val is not None and seg):
             _add_issue(issues, "ERROR", "MISSING_KEY", "Transport_Operations", row_key, "company_id+year+segment_id", "Dòng phân khúc có dữ liệu nhưng thiếu khóa đầy đủ (company_id, year, segment_id).")
 
@@ -821,6 +900,7 @@ def validate_workbook(
         fn = "" if _is_blank(row.get("field_name")) else str(row["field_name"]).strip()
         row_key = f"{ds or 'NA'}:{rk or 'NA'}:{fn or f'row_{idx+2}'}"
 
+        _check_level_b_fields(issues, "Sources", row_key, row, req_fields_by_sheet.get("Sources", set()), mode, row_has_data=True)
         if ds and ds not in VALID_DATASETS:
             _add_issue(issues, "ERROR", "INVALID_DATASET", "Sources", row_key, "dataset", f"dataset không hợp lệ: {ds!r}.")
         if not (ds and rk and fn):
