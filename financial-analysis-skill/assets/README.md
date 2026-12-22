@@ -56,11 +56,11 @@
 
 ---
 
-## 6. Cài đặt, kiểm thử `validate_data.py` và bàn giao cho Thành viên 4 (Huy)
+## 6. Cài đặt, sử dụng `validate_data.py` và điều kiện chuyển dữ liệu
 
 ### 6.1. Cài đặt thư viện Python
 
-Đảm bảo đã cài **Python 3.10+** (phù hợp với cú pháp kiểu dữ liệu như `str | Path` trong `scripts/validate_data.py`) và chạy từ thư mục `financial-analysis-skill/`:
+Đảm bảo đã cài **Python 3.10+** (khớp với cú pháp kiểu dữ liệu như `str | Path` trong `scripts/validate_data.py`) và chạy từ thư mục `financial-analysis-skill/`:
 
 ```bash
 pip install pandas openpyxl
