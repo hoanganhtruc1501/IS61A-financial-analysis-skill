@@ -190,6 +190,7 @@ def analyze_cash_flow(
                 method=method,
                 proxy="none",
                 benchmark_eligible=elig,
+                metric=metric,
             )
             ratio_rows.append(
                 make_result_row(
@@ -211,16 +212,28 @@ def analyze_cash_flow(
         elif rev is not None and rev < 0:
             emit("ocf_margin", None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})")
         else:
-            v, st, w = safe_divide(ocf, rev, require_positive_denom=True, allow_negative_num=True,
-                                   num_name="operating_cash_flow", denom_name="revenue")
+            v, st, w = safe_divide(
+                ocf,
+                rev,
+                require_positive_denom=True,
+                allow_negative_num=True,
+                num_name="operating_cash_flow",
+                denom_name="revenue",
+            )
             emit("ocf_margin", v, "ratio", st, w)
 
         # 2. ocf_to_net_income
         if ocf_err == STATUS_INVALID_INPUT or ni_err == STATUS_INVALID_INPUT:
             emit("ocf_to_net_income", None, "times", STATUS_INVALID_INPUT, "operating_cash_flow hoặc net_income không hợp lệ")
         else:
-            v, st, w = safe_divide(ocf, ni, require_positive_denom=True, allow_negative_num=True,
-                                   num_name="operating_cash_flow", denom_name="net_income")
+            v, st, w = safe_divide(
+                ocf,
+                ni,
+                require_positive_denom=True,
+                allow_negative_num=True,
+                num_name="operating_cash_flow",
+                denom_name="net_income",
+            )
             emit("ocf_to_net_income", v, "times", st, w)
 
         # 3. ocf_to_debt
@@ -230,8 +243,14 @@ def analyze_cash_flow(
         elif total_debt is not None and total_debt < 0:
             emit("ocf_to_debt", None, "ratio", STATUS_INVALID_INPUT, f"total_debt âm bất thường ({total_debt:g})", method=otd_method)
         else:
-            v, st, w = safe_divide(ocf, total_debt, require_positive_denom=True, allow_negative_num=True,
-                                   num_name="operating_cash_flow", denom_name="total_debt")
+            v, st, w = safe_divide(
+                ocf,
+                total_debt,
+                require_positive_denom=True,
+                allow_negative_num=True,
+                num_name="operating_cash_flow",
+                denom_name="total_debt",
+            )
             emit("ocf_to_debt", v, "ratio", st, w, method=otd_method)
 
         # 4. FCF
@@ -257,12 +276,14 @@ def analyze_cash_flow(
             fcf_st, fcf_w = STATUS_MISSING, "Thiếu currency để xác minh đơn vị FCF"
         else:
             fcf_original = float(ocf) - float(capex)
-            if currency == "VND":
-                fcf_ratio_val = fcf_original
+            money_scale, scale_err = get_row_money_scale_to_vnd(row, money_unit_to_vnd)
+            if scale_err is not None or money_scale is None:
+                fcf_st, fcf_w = scale_err or STATUS_MISSING, "Thiếu/sai đơn vị (unit) cho FCF"
+            elif currency == "VND":
+                fcf_ratio_val = fcf_original * money_scale
                 fcf_st = STATUS_OK
             else:
                 fx_rate, fx_err = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
-                money_scale, scale_err = get_row_money_scale_to_vnd(row, money_unit_to_vnd)
                 if fx_err == "invalid":
                     fcf_st, fcf_w = STATUS_INVALID_INPUT, f"Tỷ giá quy đổi {currency}->VND không hợp lệ"
                 elif fx_rate is None:
@@ -271,8 +292,6 @@ def analyze_cash_flow(
                         f"FCF gốc = {fcf_original:g} {currency} nhưng chưa có tỷ giá xác minh quy đổi sang VND; "
                         f"đặt N/A (not_comparable) trong Ratio_Results để không trộn đơn vị benchmark"
                     )
-                elif scale_err is not None or money_scale is None:
-                    fcf_st, fcf_w = scale_err or STATUS_MISSING, "Thiếu/sai đơn vị (unit) khi quy đổi FCF ngoại tệ sang VND"
                 else:
                     fcf_ratio_val = fcf_original * money_scale * fx_rate
                     fcf_st = STATUS_OK
@@ -295,8 +314,14 @@ def analyze_cash_flow(
         elif rev is not None and rev < 0:
             emit("capex_to_revenue", None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})")
         else:
-            v, st, w = safe_divide(capex, rev, require_positive_denom=True, allow_negative_num=False,
-                                   num_name="capex", denom_name="revenue")
+            v, st, w = safe_divide(
+                capex,
+                rev,
+                require_positive_denom=True,
+                allow_negative_num=False,
+                num_name="capex",
+                denom_name="revenue",
+            )
             emit("capex_to_revenue", v, "ratio", st, w)
 
         # Đối chiếu NCF và số dư tiền
@@ -308,7 +333,7 @@ def analyze_cash_flow(
             tol = max(recon_abs_tol, recon_rel_tol * max(abs(ncf), abs(expected_ncf), abs(ocf)))
             ncf_reconciled = abs(ncf_diff) <= tol
 
-        fx_verified = (fx_cash_err is None and fx_cash is not None)
+        fx_verified = fx_cash_err is None and fx_cash is not None
         cash_reconciled: Optional[bool] = None
         cash_diff: Optional[float] = None
         cash_recon_status = "insufficient_data"
