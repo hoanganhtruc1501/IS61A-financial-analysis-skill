@@ -6,9 +6,12 @@ Triển khai đúng đặc tả tại:
 - QUY TRÌNH PHÂN CÔNG VÀ TRIỂN KHAI FINANCIAL ANALYSIS SKILL
 
 Thư viện bắt buộc (đồng bộ với requirements.txt do nhóm trưởng quản lý):
-- pandas, numpy, scipy, statsmodels, openpyxl
-Cài đặt nhanh:
-    pip install pandas numpy scipy statsmodels openpyxl
+- Runtime: pandas, numpy, scipy, statsmodels, openpyxl
+- Kiểm thử tập trung: pytest
+Cài đặt đồng bộ toàn nhóm:
+    pip install -r requirements.txt
+Hoặc cài trực tiếp:
+    pip install pandas numpy scipy statsmodels openpyxl pytest
 
 Đầu vào:
 - `market_monthly_df` (pandas.DataFrame từ ValidationResult.sheets["Market_Monthly"] hoặc tương đương).
@@ -32,11 +35,13 @@ Cập nhật theo review kỹ thuật:
    (`market_return`, `risk_free_rate`, `market_index_id`): không đưa tháng xung đột vào hồi quy,
    ghi nhật ký chi tiết nguồn xung đột để xác minh và mặc định đánh dấu `not_comparable` đối với
    các doanh nghiệp/so sánh bị ảnh hưởng cho tới khi xung đột được giải quyết.
-3. Kiểm tra trực tiếp `price_date` hợp lệ và khớp `YYYY-MM` với `period_month` (đồng bộ validator)
-   trước khi dùng `adjusted_close` tính lợi suất tháng hiện tại hoặc tháng kế tiếp.
+3. Bắt buộc xác minh `price_date` theo mặc định (`require_price_date=True`): kiểm tra trực tiếp
+   `price_date` không trống, hợp lệ và khớp `YYYY-MM` với `period_month` trước khi dùng
+   `adjusted_close` tính lợi suất. Chỉ cho phép bỏ qua khi truyền tường minh `require_price_date=False`
+   kèm `price_date_exception_reason` (luôn ghi rõ ngoại lệ và lý do vào `warning` và `config`).
 4. Tích hợp bộ tự kiểm thử đầy đủ (`run_self_tests()`) bao phủ toàn bộ 8 ca bắt buộc (35/36/60
    quan sát, beta âm, phương sai thị trường = 0, thiếu ERP/Rf, tập tháng chung < 36, Ke = 11,2%)
-   cùng các ca xung đột thị trường và lệch `price_date`.
+   cùng các ca xung đột thị trường, lệch `price_date`, và bắt buộc xác minh/ngoại lệ `price_date`.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ REQUIRED_PACKAGES: Tuple[str, ...] = (
     "statsmodels",
     "openpyxl",
 )
+TEST_PACKAGES: Tuple[str, ...] = ("pytest",)
 
 try:
     import statsmodels
@@ -278,7 +284,8 @@ def preprocess_market_monthly(
     start_month: str = "2021-01",
     end_month: str = "2025-12",
     recompute_return_from_price: bool = True,
-    require_price_date: bool = False,
+    require_price_date: bool = True,
+    price_date_exception_reason: str = "",
     market_consistency_tol: float = 1e-6,
     conflict_policy: str = "not_comparable",
 ) -> Tuple[pd.DataFrame, pd.DataFrame, List[str], Dict[str, Any]]:
@@ -306,12 +313,16 @@ def preprocess_market_monthly(
 
     exclusions: List[Dict[str, Any]] = []
     global_warnings: List[str] = []
+    exception_reason_clean = "" if _is_blank(price_date_exception_reason) else str(price_date_exception_reason).strip()
     quality_info: Dict[str, Any] = {
         "conflicting_months": {},          # period_month -> list of conflict descriptions
         "company_conflict_reasons": {},    # company_id -> list of conflict messages
         "company_index_ids": {},           # company_id -> sorted list of market_index_id
         "sample_index_ids": [],            # sorted unique market_index_id across sample
         "conflict_policy": conflict_policy,
+        "require_price_date": bool(require_price_date),
+        "price_date_exception_reason": exception_reason_clean,
+        "missing_price_date_counts": {},   # company_id -> count of rows accepted without price_date
     }
 
     if market_monthly_df is None or market_monthly_df.empty:
@@ -390,15 +401,23 @@ def preprocess_market_monthly(
                     f"price_date={pdate_norm} không khớp tháng period_month={pm}; "
                     "chặn dùng giá cổ phiếu này để tính lợi suất"
                 )
-        elif require_price_date:
-            pdate_issue = "missing_price_date"
-            pdate_detail = f"Thiếu price_date bắt buộc cho kỳ {pm}"
+        elif pdate_st == "missing_input":
+            if require_price_date:
+                pdate_issue = "missing_price_date"
+                pdate_detail = (
+                    f"Thiếu price_date bắt buộc để xác minh ngày giá thuộc đúng kỳ {pm}; "
+                    "chặn sử dụng cho dữ liệu chính thức (chỉ bỏ qua khi bật ngoại lệ require_price_date=False có ghi lý do)"
+                )
+            else:
+                quality_info["missing_price_date_counts"][cid] = (
+                    quality_info["missing_price_date_counts"].get(cid, 0) + 1
+                )
 
         adj_val, adj_st = _parse_rate_or_number(row.get("adjusted_close"), allow_percent_str=False)
         if adj_st == "ok" and adj_val is not None and adj_val <= 0:
             adj_val, adj_st = None, "invalid_input"
 
-        # Nếu price_date lỗi hoặc lệch tháng -> vô hiệu hóa adjusted_close để không làm sai lợi suất kỳ hiện tại và kỳ t+1
+        # Nếu price_date thiếu (khi bắt buộc), lỗi định dạng hoặc lệch tháng -> vô hiệu hóa adjusted_close
         if pdate_issue is not None:
             exclusions.append({
                 "company_id": cid,
@@ -410,9 +429,14 @@ def preprocess_market_monthly(
                 global_warnings.append(f"{cid} {pm} (mốc): {pdate_detail}")
             continue
 
-        if pdate_st == "missing_input" and adj_st == "ok":
+        if not require_price_date and pdate_st == "missing_input":
+            reason_note = (
+                f"lý do ngoại lệ: {exception_reason_clean}"
+                if exception_reason_clean
+                else "chưa ghi lý do ngoại lệ (không khuyến nghị cho dữ liệu chính thức)"
+            )
             global_warnings.append(
-                f"{cid} {pm}: có adjusted_close nhưng trống price_date (khuyến nghị bổ sung ngày giao dịch thực tế)"
+                f"{cid} {pm}: chấp nhận dòng thiếu price_date theo ngoại lệ require_price_date=False ({reason_note})"
             )
 
         sr_val, sr_st = _parse_rate_or_number(row.get("stock_return"), allow_percent_str=True)
@@ -1029,7 +1053,8 @@ def run_capm_analysis(
     alpha_sig: float = 0.05,
     hac_maxlags: int = 3,
     recompute_return_from_price: bool = True,
-    require_price_date: bool = False,
+    require_price_date: bool = True,
+    price_date_exception_reason: str = "",
     market_consistency_tol: float = 1e-6,
     conflict_policy: str = "not_comparable",
     rf_annual_for_ke: Optional[float] = None,
@@ -1052,6 +1077,7 @@ def run_capm_analysis(
         end_month=end_month,
         recompute_return_from_price=recompute_return_from_price,
         require_price_date=require_price_date,
+        price_date_exception_reason=price_date_exception_reason,
         market_consistency_tol=market_consistency_tol,
         conflict_policy=conflict_policy,
     )
@@ -1116,10 +1142,25 @@ def run_capm_analysis(
                 rf_conversion=rf_conversion, hac_maxlags=hac_maxlags, alpha_sig=alpha_sig,
             )
         else:
-            extra_w = (
-                [f"Đã loại tháng có xung đột dữ liệu thị trường (chế độ exclude_month): {'; '.join(c_conflicts[:2])}"]
-                if c_conflicts else None
-            )
+            extra_w_list: List[str] = []
+            if c_conflicts:
+                extra_w_list.append(
+                    f"Đã loại tháng có xung đột dữ liệu thị trường (chế độ exclude_month): {'; '.join(c_conflicts[:2])}"
+                )
+            if not require_price_date:
+                miss_pd_cnt = quality_info["missing_price_date_counts"].get(cid, 0)
+                ex_reason = quality_info["price_date_exception_reason"]
+                if ex_reason:
+                    extra_w_list.append(
+                        f"Ngoại lệ require_price_date=False (lý do: {ex_reason}); "
+                        f"số dòng thiếu price_date đã chấp nhận: {miss_pd_cnt}"
+                    )
+                else:
+                    extra_w_list.append(
+                        "Cảnh báo ngoại lệ require_price_date=False chưa ghi lý do xác nhận; "
+                        f"số dòng thiếu price_date đã chấp nhận: {miss_pd_cnt} (không khuyến nghị cho dữ liệu chính thức)"
+                    )
+            extra_w = extra_w_list if extra_w_list else None
             r_rows, d_rows, meta, beta_info = _fit_single_company_capm(
                 cid,
                 df_c,
@@ -1276,6 +1317,8 @@ def run_capm_analysis(
         "alpha_sig": alpha_sig,
         "hac_maxlags": hac_maxlags,
         "require_price_date": require_price_date,
+        "price_date_exception_reason": quality_info["price_date_exception_reason"],
+        "missing_price_date_counts": dict(quality_info["missing_price_date_counts"]),
         "market_consistency_tol": market_consistency_tol,
         "conflict_policy": conflict_policy,
         "conflicting_months_count": len(quality_info["conflicting_months"]),
@@ -1484,6 +1527,38 @@ def run_self_tests(verbose: bool = True) -> pd.DataFrame:
         and (res_pd.exclusion_log["reason"] == "price_date_month_mismatch").sum() == 1
         and (res_pd.capm_input["period_month"].isin(["2022-05", "2022-06"])).sum() == 0,
         f"n_obs={b_pd['n_obs']} (expected 38), mismatch_logged={(res_pd.exclusion_log['reason'] == 'price_date_month_mismatch').sum()}",
+    )
+
+    # --- Ca 11 (Lỗi 5a): Mặc định require_price_date=True chặn bản ghi thiếu price_date ---
+    df_miss_pd = pd.DataFrame(_build_series("SIM_MISS_PD", 0, 40, true_beta=1.0))
+    df_miss_pd.loc[df_miss_pd["period_month"] == "2022-07", "price_date"] = np.nan
+    res_miss_pd = run_capm_analysis(df_miss_pd, target_company="SIM_MISS_PD", peer_companies=["SIM_MISS_PD"])
+    b_mpd = _beta_row(res_miss_pd, "SIM_MISS_PD")
+    _record(
+        "TC_CAPM_11", "Mặc định require_price_date=True -> chặn bản ghi thiếu price_date",
+        int(b_mpd["n_obs"]) == 38
+        and (res_miss_pd.exclusion_log["reason"] == "missing_price_date").sum() == 1
+        and (res_miss_pd.capm_input["period_month"].isin(["2022-07", "2022-08"])).sum() == 0,
+        f"n_obs={b_mpd['n_obs']} (expected 38), missing_price_date_logged={(res_miss_pd.exclusion_log['reason'] == 'missing_price_date').sum()}",
+    )
+
+    # --- Ca 12 (Lỗi 5b): Ngoại lệ tường minh require_price_date=False ghi rõ lý do vào warning & config ---
+    res_exc_pd = run_capm_analysis(
+        df_miss_pd,
+        target_company="SIM_MISS_PD",
+        peer_companies=["SIM_MISS_PD"],
+        require_price_date=False,
+        price_date_exception_reason="Dữ liệu mô phỏng kiểm thử không có ngày giao dịch",
+    )
+    b_epd = _beta_row(res_exc_pd, "SIM_MISS_PD")
+    _record(
+        "TC_CAPM_12", "Ngoại lệ require_price_date=False -> ghi rõ ngoại lệ & lý do vào warning/config",
+        int(b_epd["n_obs"]) == 40
+        and b_epd["status"] == "ok"
+        and "Ngoại lệ require_price_date=False" in str(b_epd["warning"])
+        and "Dữ liệu mô phỏng kiểm thử" in str(b_epd["warning"])
+        and res_exc_pd.config["price_date_exception_reason"] == "Dữ liệu mô phỏng kiểm thử không có ngày giao dịch",
+        f"n_obs={b_epd['n_obs']}, warning_logged=True",
     )
 
     summary_df = pd.DataFrame(records)
