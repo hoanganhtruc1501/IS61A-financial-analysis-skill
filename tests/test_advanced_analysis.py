@@ -6,9 +6,10 @@ Bao phủ đầy đủ 4 phần công việc trên nhánh `work/advanced-analysi
 3. `scripts/industry_benchmark.py`  (TestIndustryBenchmark)
 4. `scripts/capm_analysis.py`       (TestCAPMAnalysis)
 
-Tương thích đồng thời với:
-- pytest  : `python -m pytest tests/test_formulas.py -v`
-- unittest: `python -m unittest tests/test_formulas.py -v` hoặc `python tests/test_formulas.py`
+Hướng dẫn chạy kiểm thử (sau khi cài đầy đủ thư viện từ requirements.txt):
+- unittest: `python -m unittest discover -s tests -p test_advanced_analysis.py -v`
+- pytest  : `python -m pytest tests/test_advanced_analysis.py -v`
+- chạy trực tiếp: `python tests/test_advanced_analysis.py`
 
 Không sử dụng đường dẫn tuyệt đối trên máy cá nhân; toàn bộ dữ liệu kiểm thử là số liệu
 mô phỏng độc lập (SIM_* hoặc giả định kiểm thử), không phải BCTC thực tế của 5 doanh nghiệp.
@@ -31,6 +32,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 _CANDIDATE_SCRIPT_DIRS = [
     _THIS_DIR.parent / "financial-analysis-skill" / "scripts",
     _THIS_DIR / "financial-analysis-skill" / "scripts",
+    _THIS_DIR.parent,
     _THIS_DIR,
 ]
 for _script_dir in _CANDIDATE_SCRIPT_DIRS:
@@ -499,7 +501,24 @@ class TestCAPMAnalysis(unittest.TestCase):
         self.assertEqual(int(self._beta_row(res_mpd, "SIM_MPD")["n_obs"]), 38)
         self.assertEqual((res_mpd.exclusion_log["reason"] == "missing_price_date").sum(), 1)
 
-        # 4. Ngoại lệ require_price_date=False phải ghi rõ ngoại lệ & lý do vào warning & config
+        # 4. Tắt require_price_date=False mà thiếu lý do ngoại lệ -> bắt buộc ném ValueError
+        with self.assertRaises(ValueError):
+            ca.run_capm_analysis(
+                df_mpd,
+                target_company="SIM_MPD",
+                peer_companies=["SIM_MPD"],
+                require_price_date=False,
+            )
+        with self.assertRaises(ValueError):
+            ca.run_capm_analysis(
+                df_mpd,
+                target_company="SIM_MPD",
+                peer_companies=["SIM_MPD"],
+                require_price_date=False,
+                price_date_exception_reason="   ",
+            )
+
+        # 5. Ngoại lệ require_price_date=False có lý do hợp lệ -> ghi rõ ngoại lệ & lý do vào warning & config
         res_exc = ca.run_capm_analysis(
             df_mpd,
             target_company="SIM_MPD",
@@ -519,7 +538,7 @@ class TestCAPMAnalysis(unittest.TestCase):
 
     def test_capm_builtin_self_tests_and_excel_export(self) -> None:
         summary_df = ca.run_self_tests(verbose=False)
-        self.assertGreaterEqual(len(summary_df), 12)
+        self.assertGreaterEqual(len(summary_df), 13)
         self.assertTrue(summary_df["passed"].all())
 
         df_60 = pd.DataFrame(_make_capm_series(self.rng, self.months_61, self.mkt_ret_60, "SIM_EX", 0, 60, 1.1))
