@@ -3,7 +3,7 @@
 Triển khai đúng đặc tả tại:
 - references/horizontal_analysis.md
 - references/financial_formulas.md (Mục B.10)
-- references/data_dictionary.md (schema 15 cột Ratio_Results)
+- references/data_dictionary.md (schema 15 cột Ratio_Results; period_start, period_end)
 
 Công thức chuẩn cho mỗi khoản mục tiền tệ X hợp lệ:
 1. horizontal_change_{X} = X_t - X_prev            (unit = "money", chuẩn VND)
@@ -13,6 +13,13 @@ Công thức chuẩn cho mỗi khoản mục tiền tệ X hợp lệ:
 Giao diện chuẩn (DataFrame-first, đồng bộ với scripts/validate_data.py):
 - Đầu vào: `financials_df` (pandas.DataFrame từ ValidationResult.sheets["Financials"] hoặc tương đương).
 - Đầu ra: `pandas.DataFrame` đúng 15 cột `Ratio_Results`, không ghi đè dữ liệu gốc.
+
+Cập nhật theo review kỹ thuật:
+1. Kiểm tra độ dài kỳ báo cáo từ `period_start` và `period_end` theo đúng schema Excel
+   (ngăn so sánh kỳ không tương đương, ví dụ 12 tháng với 6 tháng -> `not_comparable`).
+2. Chặn tính toán đối với mọi bản ghi trùng khóa `(company_id, year)` chưa được giải quyết
+   (trả `NaN` với `status = invalid_input`, không tự chọn bản ghi đầu tiên).
+3. Truy vết đầy đủ nguồn dữ liệu (`source`) của kỳ hiện tại, kỳ trước (`t-1`) và năm gốc (`base_year`).
 """
 
 from __future__ import annotations
@@ -64,6 +71,8 @@ DEFAULT_HORIZONTAL_ITEMS: List[str] = [
 
 VALID_UNITS = {1, 1000, 1_000_000, 1_000_000_000}
 VND_PER_DISPLAY_UNIT = 1_000_000  # 1 triệu VND = 1.000.000 VND
+FULL_YEAR_MIN_DAYS = 360  # Kỳ tài chính đủ 12 tháng (365–366 ngày, dung sai 360–366 ngày)
+FULL_YEAR_MAX_DAYS = 366
 
 
 def _is_blank(val: Any) -> bool:
@@ -100,12 +109,29 @@ def _parse_finite_float(val: Any) -> Tuple[Optional[float], str]:
     return None, "invalid_input"
 
 
+def _parse_date(val: Any) -> Tuple[Optional[pd.Timestamp], str]:
+    """Phân tích ngày từ chuỗi YYYY-MM-DD / datetime / Timestamp."""
+    if _is_blank(val):
+        return None, "missing_input"
+    if isinstance(val, bool):
+        return None, "invalid_input"
+    ts = pd.to_datetime(val, errors="coerce")
+    if pd.isna(ts):
+        return None, "invalid_input"
+    return ts.normalize(), "ok"
+
+
+def _is_truthy_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if _is_blank(val):
+        return False
+    return str(val).strip().lower() in {"true", "1", "yes"}
+
+
 def _resolve_unit_multiplier(row: pd.Series) -> Tuple[Optional[float], str, str]:
     """Xác định hệ số nhân đơn vị đúng một lần (tránh nhân lặp với validate_data.py)."""
-    already_norm = row.get("_unit_normalized", False)
-    if isinstance(already_norm, bool) and already_norm:
-        return 1.0, "ok", ""
-    if str(already_norm).strip().lower() == "true":
+    if _is_truthy_flag(row.get("_unit_normalized", False)):
         return 1.0, "ok", ""
 
     raw_u = row.get("unit", 1)
@@ -127,12 +153,179 @@ def _get_norm_scope(row: pd.Series) -> str:
     return "" if _is_blank(raw) else str(raw).strip().lower()
 
 
-def _check_period_is_full_year(row: pd.Series) -> Tuple[bool, str]:
+def _inspect_period_info(row: pd.Series) -> Dict[str, Any]:
+    """Đánh giá độ dài kỳ báo cáo theo đúng schema Excel (`period_start`, `period_end`).
+
+    Hỗ trợ fallback `period_months` nếu hai trường ngày đều trống.
+    Trả về dict gồm:
+    - status: 'ok' | 'not_comparable' | 'invalid_input'
+    - days: số ngày bao gồm cả ngày đầu và ngày cuối (nếu có đủ period_start và period_end)
+    - start: Timestamp hoặc None
+    - end: Timestamp hoặc None
+    - message: diễn giải chi tiết khi có lỗi hoặc kỳ bất thường
+    """
+    has_start_col = "period_start" in row.index
+    has_end_col = "period_end" in row.index
+    raw_start = row.get("period_start") if has_start_col else None
+    raw_end = row.get("period_end") if has_end_col else None
+
+    dt_start, st_start = _parse_date(raw_start)
+    dt_end, st_end = _parse_date(raw_end)
+
+    if st_start == "invalid_input":
+        return {
+            "status": "invalid_input",
+            "days": None,
+            "start": None,
+            "end": dt_end,
+            "message": f"period_start không hợp lệ: {raw_start!r}",
+        }
+    if st_end == "invalid_input":
+        return {
+            "status": "invalid_input",
+            "days": None,
+            "start": dt_start,
+            "end": None,
+            "message": f"period_end không hợp lệ: {raw_end!r}",
+        }
+
+    # Trường hợp đầy đủ cả period_start và period_end (chuẩn Data Dictionary)
+    if dt_start is not None and dt_end is not None:
+        days = int((dt_end - dt_start).days) + 1
+        if days <= 0:
+            return {
+                "status": "invalid_input",
+                "days": days,
+                "start": dt_start,
+                "end": dt_end,
+                "message": f"Khoảng thời gian không hợp lệ: period_end ({dt_end.date()}) nhỏ hơn period_start ({dt_start.date()})",
+            }
+        if not (FULL_YEAR_MIN_DAYS <= days <= FULL_YEAR_MAX_DAYS):
+            approx_months = days / 30.4375
+            return {
+                "status": "not_comparable",
+                "days": days,
+                "start": dt_start,
+                "end": dt_end,
+                "message": (
+                    f"Độ dài kỳ báo cáo không phải 12 tháng "
+                    f"({dt_start.date()} đến {dt_end.date()} = {days} ngày, ~{approx_months:.1f} tháng)"
+                ),
+            }
+        return {
+            "status": "ok",
+            "days": days,
+            "start": dt_start,
+            "end": dt_end,
+            "message": "",
+        }
+
+    # Trường hợp chỉ có period_start mà thiếu period_end -> không xác định được độ dài kỳ
+    if dt_start is not None and dt_end is None:
+        return {
+            "status": "not_comparable",
+            "days": None,
+            "start": dt_start,
+            "end": None,
+            "message": f"Có period_start ({dt_start.date()}) nhưng thiếu period_end; không xác định được độ dài kỳ báo cáo",
+        }
+
+    # Fallback kiểm tra period_months nếu được truyền trong dữ liệu mở rộng
     if "period_months" in row.index and not _is_blank(row.get("period_months")):
-        pm, st = _parse_finite_float(row.get("period_months"))
-        if st != "ok" or pm is None or pm != 12:
-            return False, f"Kỳ báo cáo không đủ 12 tháng (period_months={row.get('period_months')!r})"
-    return True, ""
+        pm, st_pm = _parse_finite_float(row.get("period_months"))
+        if st_pm != "ok" or pm is None:
+            return {
+                "status": "invalid_input",
+                "days": None,
+                "start": dt_start,
+                "end": dt_end,
+                "message": f"period_months không hợp lệ: {row.get('period_months')!r}",
+            }
+        if pm != 12:
+            return {
+                "status": "not_comparable",
+                "days": None,
+                "start": dt_start,
+                "end": dt_end,
+                "message": f"Kỳ báo cáo không đủ 12 tháng (period_months={pm:g})",
+            }
+
+    return {
+        "status": "ok",
+        "days": None,
+        "start": dt_start,
+        "end": dt_end,
+        "message": "",
+    }
+
+
+def _same_fiscal_month_day(dt1: pd.Timestamp, dt2: pd.Timestamp) -> bool:
+    """So sánh tháng-ngày kết thúc năm tài chính (cho phép 28/02 khớp 29/02 năm nhuận)."""
+    if (dt1.month, dt1.day) == (dt2.month, dt2.day):
+        return True
+    if dt1.month == 2 and dt2.month == 2 and {dt1.day, dt2.day} == {28, 29}:
+        return True
+    return False
+
+
+def _check_pair_comparability(
+    row_t: pd.Series,
+    row_ref: pd.Series,
+    curr_year: int,
+    ref_label: str,
+) -> Tuple[str, str]:
+    """Kiểm tra tính so sánh được giữa kỳ hiện tại và kỳ đối chiếu (độ dài kỳ, phạm vi, đồng tiền).
+
+    Trả về `(status, message)` với status thuộc `{'ok', 'not_comparable', 'invalid_input'}`.
+    """
+    p_t = _inspect_period_info(row_t)
+    p_r = _inspect_period_info(row_ref)
+
+    if p_t["status"] == "invalid_input":
+        return "invalid_input", f"Kỳ {curr_year}: {p_t['message']}"
+    if p_r["status"] == "invalid_input":
+        return "invalid_input", f"Kỳ {ref_label}: {p_r['message']}"
+
+    if p_t["status"] == "not_comparable" or p_r["status"] == "not_comparable":
+        parts = []
+        if p_t["status"] == "not_comparable":
+            parts.append(f"Kỳ {curr_year}: {p_t['message']}")
+        if p_r["status"] == "not_comparable":
+            parts.append(f"Kỳ {ref_label}: {p_r['message']}")
+        return "not_comparable", "Không thể so sánh các kỳ có độ dài không tương đương; " + "; ".join(parts)
+
+    # Nếu cả hai kỳ đều có period_end -> kiểm tra cùng ngày chốt năm tài chính (chặn lệch 31/12 vs 30/06)
+    if p_t["end"] is not None and p_r["end"] is not None:
+        if not _same_fiscal_month_day(p_t["end"], p_r["end"]):
+            return (
+                "not_comparable",
+                f"Khác ngày kết thúc kỳ tài chính giữa kỳ {curr_year} ({p_t['end'].date()}) "
+                f"và kỳ {ref_label} ({p_r['end'].date()})",
+            )
+
+    # Kiểm tra đồng nhất phạm vi BCTC (consolidated vs separate)
+    scope_t = _get_norm_scope(row_t)
+    scope_r = _get_norm_scope(row_ref)
+    if scope_t and scope_r and scope_t != scope_r:
+        return "not_comparable", f"Khác phạm vi BCTC giữa kỳ {curr_year} ({scope_t}) và kỳ {ref_label} ({scope_r})"
+    if bool(scope_t) != bool(scope_r):
+        return (
+            "not_comparable",
+            f"Thiếu xác nhận phạm vi BCTC ở một trong hai kỳ ({scope_t or 'blank'} vs {scope_r or 'blank'})",
+        )
+
+    # Kiểm tra đồng nhất đồng tiền
+    curr_t = _get_norm_currency(row_t)
+    curr_r = _get_norm_currency(row_ref)
+    if curr_t and curr_r and curr_t != curr_r:
+        return "not_comparable", f"Khác đồng tiền giữa kỳ {curr_year} ({curr_t}) và kỳ {ref_label} ({curr_r})"
+    if bool(curr_t) != bool(curr_r):
+        return (
+            "not_comparable",
+            f"Thiếu đồng tiền ở một trong hai kỳ ({curr_t or 'blank'} vs {curr_r or 'blank'})",
+        )
+
+    return "ok", ""
 
 
 def _convert_to_vnd_if_possible(
@@ -154,6 +347,78 @@ def _convert_to_vnd_if_possible(
             if r_st == "ok" and r_val is not None and r_val > 0:
                 return val_base_curr * r_val, True, f"fx_rate({currency}->VND)={r_val}"
     return None, False, f"Dữ liệu bằng {currency} thiếu tỷ giá xác minh để quy đổi sang VND"
+
+
+def _format_single_source(
+    row: Optional[pd.Series],
+    dup_df: Optional[pd.DataFrame] = None,
+) -> str:
+    """Trích xuất chuỗi nguồn của một kỳ (bao gồm đánh dấu restated hoặc nguồn xung đột khi trùng khóa)."""
+    if dup_df is not None:
+        raw_srcs: List[str] = []
+        for _, r in dup_df.iterrows():
+            s = "" if _is_blank(r.get("source")) else str(r.get("source")).strip()
+            if s and s not in raw_srcs:
+                raw_srcs.append(s)
+        joined = " | ".join(raw_srcs) if raw_srcs else "N/A"
+        return f"DUPLICATE({len(dup_df)} rows: {joined})"
+    if row is None:
+        return "missing"
+    src = "" if _is_blank(row.get("source")) else str(row.get("source")).strip()
+    label = src if src else "N/A"
+    if _is_truthy_flag(row.get("restated", False)):
+        label = f"{label} [restated]"
+    return label
+
+
+def _build_traceable_source(
+    *,
+    curr_year: int,
+    row_t: Optional[pd.Series],
+    dup_t: Optional[pd.DataFrame],
+    prev_year: int,
+    row_prev: Optional[pd.Series],
+    dup_prev: Optional[pd.DataFrame],
+    base_year: int,
+    row_base: Optional[pd.Series],
+    dup_base: Optional[pd.DataFrame],
+    metric_kind: str,
+) -> str:
+    """Xây dựng chuỗi `source` truy vết đầy đủ nguồn dữ liệu của kỳ hiện tại, kỳ trước và năm gốc.
+
+    Vẫn giữ các token chuẩn (`scope=...`, `prev_year=...`, `base_year=...`, `vnd_per_display_unit=...`)
+    để tương thích tuyệt đối với `industry_benchmark.py` và `generate_report.py`.
+    """
+    src_t = _format_single_source(row_t, dup_t)
+    src_prev = _format_single_source(row_prev, dup_prev)
+    src_base = _format_single_source(row_base, dup_base)
+
+    parts: List[str] = [
+        f"current({curr_year})={src_t}",
+        f"prev({prev_year})={src_prev}",
+        f"base({base_year})={src_base}",
+    ]
+
+    # Ghi phạm vi BCTC để industry_benchmark.py nhận diện chuẩn xác
+    ref_row = row_base if metric_kind == "trend" else row_prev
+    scope_t = _get_norm_scope(row_t) if row_t is not None else ""
+    scope_ref = _get_norm_scope(ref_row) if ref_row is not None else ""
+    if scope_t and (not scope_ref or scope_t == scope_ref):
+        parts.append(f"scope={scope_t}")
+    elif scope_t and scope_ref and scope_t != scope_ref:
+        ref_yr = base_year if metric_kind == "trend" else prev_year
+        parts.append(f"scope_{curr_year}={scope_t}")
+        parts.append(f"scope_{ref_yr}={scope_ref}")
+
+    if metric_kind == "change":
+        parts.append(f"prev_year={prev_year}")
+        parts.append(f"vnd_per_display_unit={VND_PER_DISPLAY_UNIT}")
+    elif metric_kind == "growth":
+        parts.append(f"prev_year={prev_year}")
+    elif metric_kind == "trend":
+        parts.append(f"base_year={base_year}")
+
+    return "; ".join(parts)
 
 
 def _make_result_row(
@@ -184,36 +449,6 @@ def _make_result_row(
         "warning": warning,
         "source": source,
     }
-
-
-def _check_pair_comparability(
-    row_t: pd.Series,
-    row_ref: pd.Series,
-    ref_label: str,
-) -> Tuple[bool, str]:
-    """Kiểm tra cùng phạm vi BCTC, kỳ đủ 12 tháng và đồng tiền giữa hai kỳ."""
-    ok_t, msg_t = _check_period_is_full_year(row_t)
-    if not ok_t:
-        return False, msg_t
-    ok_r, msg_r = _check_period_is_full_year(row_ref)
-    if not ok_r:
-        return False, f"Kỳ {ref_label}: {msg_r}"
-
-    scope_t = _get_norm_scope(row_t)
-    scope_r = _get_norm_scope(row_ref)
-    if scope_t and scope_r and scope_t != scope_r:
-        return False, f"Khác phạm vi BCTC giữa năm hiện tại ({scope_t}) và kỳ {ref_label} ({scope_r})"
-    if bool(scope_t) != bool(scope_r):
-        return False, f"Thiếu xác nhận phạm vi BCTC ở một trong hai kỳ ({scope_t or 'blank'} vs {scope_r or 'blank'})"
-
-    curr_t = _get_norm_currency(row_t)
-    curr_r = _get_norm_currency(row_ref)
-    if curr_t and curr_r and curr_t != curr_r:
-        return False, f"Khác đồng tiền giữa năm hiện tại ({curr_t}) và kỳ {ref_label} ({curr_r})"
-    if bool(curr_t) != bool(curr_r):
-        return False, f"Thiếu đồng tiền ở một trong hai kỳ ({curr_t or 'blank'} vs {curr_r or 'blank'})"
-
-    return True, ""
 
 
 def _extract_scaled_value(row: pd.Series, item: str) -> Tuple[Optional[float], str, str]:
@@ -268,95 +503,134 @@ def run_horizontal_analysis(
     df["_cid"] = df["company_id"].apply(lambda x: "" if _is_blank(x) else str(x).strip().upper())
     df["_yr"] = df["year"].apply(lambda x: int(float(x)) if _parse_finite_float(x)[0] is not None else None)
     df = df[(df["_cid"] != "") & (df["_yr"].notna())].copy()
+    if df.empty:
+        return pd.DataFrame(columns=RATIO_RESULT_COLUMNS)
     df["_yr"] = df["_yr"].astype(int)
 
-    dup_keys = set(
-        df[df.duplicated(subset=["_cid", "_yr"], keep=False)][["_cid", "_yr"]].itertuples(index=False, name=None)
-    )
-    df_dedup = df.drop_duplicates(subset=["_cid", "_yr"], keep="first").sort_values(["_cid", "_yr"])
-
+    # Tách rạch ròi bản ghi hợp lệ (khóa duy nhất) và nhóm khóa bị trùng (CHẶN tính toán)
     row_index: Dict[Tuple[str, int], pd.Series] = {}
+    dup_groups: Dict[Tuple[str, int], pd.DataFrame] = {}
     years_by_company: Dict[str, List[int]] = {}
-    for _, row in df_dedup.iterrows():
-        cid = str(row["_cid"])
-        yr = int(row["_yr"])
-        row_index[(cid, yr)] = row
-        years_by_company.setdefault(cid, []).append(yr)
+
+    for (cid, yr), grp in df.groupby(["_cid", "_yr"], sort=True):
+        cid_s = str(cid)
+        yr_i = int(yr)
+        years_by_company.setdefault(cid_s, []).append(yr_i)
+        if len(grp) > 1:
+            dup_groups[(cid_s, yr_i)] = grp.copy()
+        else:
+            row_index[(cid_s, yr_i)] = grp.iloc[0]
 
     results: List[Dict[str, Any]] = []
 
     for cid in sorted(years_by_company.keys()):
         avail_years = sorted(years_by_company[cid])
         if analysis_years is not None:
-            eval_years = sorted(y for y in analysis_years if (cid, y) in row_index)
+            yr_set = set(int(y) for y in analysis_years)
+            eval_years = [y for y in avail_years if y in yr_set]
         else:
             eval_years = [y for y in avail_years if y > base_year or (include_base_year_row and y == base_year)]
 
         row_base = row_index.get((cid, base_year))
+        dup_base = dup_groups.get((cid, base_year))
 
         for yr in eval_years:
-            row_t = row_index[(cid, yr)]
+            row_t = row_index.get((cid, yr))
+            dup_t = dup_groups.get((cid, yr))
             row_prev = row_index.get((cid, yr - 1))
+            dup_prev = dup_groups.get((cid, yr - 1))
 
-            icb = "" if _is_blank(row_t.get("industry_icb_l3")) else str(row_t.get("industry_icb_l3")).strip()
-            src_raw = "" if _is_blank(row_t.get("source")) else str(row_t.get("source")).strip()
-            scope_t = _get_norm_scope(row_t)
-            curr_t = _get_norm_currency(row_t)
-            dup_warn = f"Phát hiện trùng khóa ({cid}, {yr}); chỉ dùng bản ghi đầu tiên" if (cid, yr) in dup_keys else ""
+            # Lấy industry_icb_l3 nếu nhất quán (trống nếu chưa xác minh hoặc xung đột trùng khóa)
+            if row_t is not None:
+                icb = "" if _is_blank(row_t.get("industry_icb_l3")) else str(row_t.get("industry_icb_l3")).strip()
+                curr_t = _get_norm_currency(row_t)
+            else:
+                icb_vals = {
+                    str(v).strip()
+                    for v in dup_t["industry_icb_l3"].tolist()
+                    if not _is_blank(v)
+                } if (dup_t is not None and "industry_icb_l3" in dup_t.columns) else set()
+                icb = next(iter(icb_vals)) if len(icb_vals) == 1 else ""
+                curr_t = ""
 
-            def _build_source(extra: str) -> str:
-                parts = [p for p in [src_raw, f"scope={scope_t}" if scope_t else "", extra] if p]
-                return "; ".join(parts)
+            src_yoy_change = _build_traceable_source(
+                curr_year=yr, row_t=row_t, dup_t=dup_t,
+                prev_year=yr - 1, row_prev=row_prev, dup_prev=dup_prev,
+                base_year=base_year, row_base=row_base, dup_base=dup_base,
+                metric_kind="change",
+            )
+            src_yoy_growth = _build_traceable_source(
+                curr_year=yr, row_t=row_t, dup_t=dup_t,
+                prev_year=yr - 1, row_prev=row_prev, dup_prev=dup_prev,
+                base_year=base_year, row_base=row_base, dup_base=dup_base,
+                metric_kind="growth",
+            )
+            src_trend = _build_traceable_source(
+                curr_year=yr, row_t=row_t, dup_t=dup_t,
+                prev_year=yr - 1, row_prev=row_prev, dup_prev=dup_prev,
+                base_year=base_year, row_base=row_base, dup_base=dup_base,
+                metric_kind="trend",
+            )
 
             for item in target_items:
-                val_t, st_t, msg_t = _extract_scaled_value(row_t, item)
-
-                # --- 1 & 2. horizontal_change_{item} và horizontal_growth_{item} (so với yr - 1) ---
                 m_change = f"horizontal_change_{item}"
                 m_growth = f"horizontal_growth_{item}"
-                src_yoy_change = _build_source(
-                    f"prev_year={yr - 1}; vnd_per_display_unit={VND_PER_DISPLAY_UNIT}"
-                )
-                src_yoy_growth = _build_source(f"prev_year={yr - 1}")
+                m_trend = f"trend_index_{item}"
 
-                if row_prev is None:
+                # ==============================================================
+                # 1 & 2. horizontal_change_{item} và horizontal_growth_{item}
+                # ==============================================================
+                if dup_t is not None or dup_prev is not None:
+                    dup_msgs = []
+                    if dup_t is not None:
+                        dup_msgs.append(f"Trùng khóa chưa được giải quyết tại ({cid}, {yr}) ({len(dup_t)} bản ghi)")
+                    if dup_prev is not None:
+                        dup_msgs.append(f"Trùng khóa chưa được giải quyết tại kỳ trước ({cid}, {yr - 1}) ({len(dup_prev)} bản ghi)")
+                    w_dup = "; ".join(dup_msgs) + "; chặn tính toán thay vì tự chọn bản ghi"
+                    results.append(_make_result_row(cid, yr, icb, m_change, None, "money", "invalid_input", w_dup, src_yoy_change))
+                    results.append(_make_result_row(cid, yr, icb, m_growth, None, "ratio", "invalid_input", w_dup, src_yoy_growth))
+                elif row_prev is None:
                     miss_msg = f"Thiếu dữ liệu năm liền trước ({yr - 1}) cho {cid}"
-                    if dup_warn:
-                        miss_msg = f"{dup_warn}; {miss_msg}"
                     results.append(_make_result_row(cid, yr, icb, m_change, None, "money", "missing_input", miss_msg, src_yoy_change))
                     results.append(_make_result_row(cid, yr, icb, m_growth, None, "ratio", "missing_input", miss_msg, src_yoy_growth))
                 else:
+                    assert row_t is not None
+                    val_t, st_t, msg_t = _extract_scaled_value(row_t, item)
                     val_p, st_p, msg_p = _extract_scaled_value(row_prev, item)
 
                     if st_t == "missing_input" or st_p == "missing_input":
                         w = "; ".join(
                             p for p in [
-                                dup_warn,
                                 msg_t if st_t == "missing_input" else "",
-                                f"Kỳ {yr-1}: {msg_p}" if st_p == "missing_input" else "",
+                                f"Kỳ {yr - 1}: {msg_p}" if st_p == "missing_input" else "",
                             ] if p
                         )
                         results.append(_make_result_row(cid, yr, icb, m_change, None, "money", "missing_input", w, src_yoy_change))
                         results.append(_make_result_row(cid, yr, icb, m_growth, None, "ratio", "missing_input", w, src_yoy_growth))
                     else:
-                        comp_ok, comp_msg = _check_pair_comparability(row_t, row_prev, str(yr - 1))
-                        if not comp_ok or st_t == "not_comparable" or st_p == "not_comparable":
+                        comp_st, comp_msg = _check_pair_comparability(row_t, row_prev, yr, str(yr - 1))
+                        if comp_st == "not_comparable" or st_t == "not_comparable" or st_p == "not_comparable":
                             w = "; ".join(
                                 p for p in [
-                                    dup_warn,
-                                    comp_msg,
+                                    comp_msg if comp_st == "not_comparable" else "",
                                     msg_t if st_t == "not_comparable" else "",
                                     msg_p if st_p == "not_comparable" else "",
                                 ] if p
                             )
                             results.append(_make_result_row(cid, yr, icb, m_change, None, "money", "not_comparable", w, src_yoy_change))
                             results.append(_make_result_row(cid, yr, icb, m_growth, None, "ratio", "not_comparable", w, src_yoy_growth))
-                        elif st_t == "invalid_input" or st_p == "invalid_input" or val_t is None or val_p is None:
+                        elif (
+                            comp_st == "invalid_input"
+                            or st_t == "invalid_input"
+                            or st_p == "invalid_input"
+                            or val_t is None
+                            or val_p is None
+                        ):
                             w = "; ".join(
                                 p for p in [
-                                    dup_warn,
+                                    comp_msg if comp_st == "invalid_input" else "",
                                     msg_t if st_t == "invalid_input" else "",
-                                    f"Kỳ {yr-1}: {msg_p}" if st_p == "invalid_input" else "",
+                                    f"Kỳ {yr - 1}: {msg_p}" if st_p == "invalid_input" else "",
                                 ] if p
                             )
                             results.append(_make_result_row(cid, yr, icb, m_change, None, "money", "invalid_input", w, src_yoy_change))
@@ -367,81 +641,89 @@ def run_horizontal_analysis(
                                 v_t_vnd, ok_t_vnd, note_t = _convert_to_vnd_if_possible(val_t, curr_t, cid, yr, fx_rates)
                                 v_p_vnd, ok_p_vnd, note_p = _convert_to_vnd_if_possible(val_p, curr_t, cid, yr - 1, fx_rates)
                                 if ok_t_vnd and ok_p_vnd and v_t_vnd is not None and v_p_vnd is not None:
-                                    w_c = "; ".join(p for p in [dup_warn, note_t, note_p] if p)
+                                    w_c = "; ".join(p for p in [note_t, note_p] if p)
                                     results.append(_make_result_row(cid, yr, icb, m_change, v_t_vnd - v_p_vnd, "money", "ok", w_c, src_yoy_change))
                                 else:
-                                    w_c = "; ".join(
-                                        p for p in [
-                                            dup_warn,
-                                            f"Chưa quy đổi sang VND ({curr_t} thiếu tỷ giá xác minh); chênh lệch theo đồng tiền gốc = {diff_native:,.2f} {curr_t}",
-                                        ] if p
+                                    w_c = (
+                                        f"Chưa quy đổi sang VND ({curr_t} thiếu tỷ giá xác minh); "
+                                        f"chênh lệch theo đồng tiền gốc = {diff_native:,.2f} {curr_t}"
                                     )
                                     results.append(_make_result_row(cid, yr, icb, m_change, None, "money", "not_comparable", w_c, src_yoy_change))
                             else:
-                                results.append(_make_result_row(cid, yr, icb, m_change, diff_native, "money", "ok", dup_warn, src_yoy_change))
+                                results.append(_make_result_row(cid, yr, icb, m_change, diff_native, "money", "ok", "", src_yoy_change))
 
                             if val_p == 0:
-                                w_g = "; ".join(
-                                    p for p in [dup_warn, f"Giá trị kỳ trước ({yr - 1}) của {item} bằng 0; xem chênh lệch tuyệt đối"] if p
-                                )
+                                w_g = f"Giá trị kỳ trước ({yr - 1}) của {item} bằng 0; xem chênh lệch tuyệt đối"
                                 results.append(_make_result_row(cid, yr, icb, m_growth, None, "ratio", "zero_denominator", w_g, src_yoy_growth))
                             elif val_p < 0:
-                                w_g = "; ".join(
-                                    p for p in [dup_warn, f"Giá trị kỳ trước ({yr - 1}) của {item} âm ({val_p:,.2f}); không tính tỷ lệ %, xem chênh lệch tuyệt đối"] if p
-                                )
+                                w_g = f"Giá trị kỳ trước ({yr - 1}) của {item} âm ({val_p:,.2f}); không tính tỷ lệ %, xem chênh lệch tuyệt đối"
                                 results.append(_make_result_row(cid, yr, icb, m_growth, None, "ratio", "invalid_denominator", w_g, src_yoy_growth))
                             else:
                                 g_val = diff_native / val_p
-                                results.append(_make_result_row(cid, yr, icb, m_growth, g_val, "ratio", "ok", dup_warn, src_yoy_growth))
+                                results.append(_make_result_row(cid, yr, icb, m_growth, g_val, "ratio", "ok", "", src_yoy_growth))
 
-                # --- 3. trend_index_{item} (so với base_year cố định) ---
-                m_trend = f"trend_index_{item}"
-                src_trend = _build_source(f"base_year={base_year}")
-
-                if row_base is None:
-                    w_b = "; ".join(p for p in [dup_warn, f"Thiếu dữ liệu năm gốc ({base_year}) cho {cid}"] if p)
+                # ==============================================================
+                # 3. trend_index_{item} (so với năm gốc base_year cố định)
+                # ==============================================================
+                if dup_t is not None or dup_base is not None:
+                    dup_msgs = []
+                    if dup_t is not None:
+                        dup_msgs.append(f"Trùng khóa chưa được giải quyết tại ({cid}, {yr}) ({len(dup_t)} bản ghi)")
+                    if dup_base is not None and yr != base_year:
+                        dup_msgs.append(f"Trùng khóa chưa được giải quyết tại năm gốc ({cid}, {base_year}) ({len(dup_base)} bản ghi)")
+                    w_dup = "; ".join(dup_msgs) + "; chặn tính toán thay vì tự chọn bản ghi"
+                    results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "invalid_input", w_dup, src_trend))
+                elif row_base is None:
+                    w_b = f"Thiếu dữ liệu năm gốc ({base_year}) cho {cid}"
                     results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "missing_input", w_b, src_trend))
                 else:
+                    assert row_t is not None
+                    val_t, st_t, msg_t = _extract_scaled_value(row_t, item)
                     val_b, st_b, msg_b = _extract_scaled_value(row_base, item)
+
                     if st_t == "missing_input" or st_b == "missing_input":
                         w = "; ".join(
                             p for p in [
-                                dup_warn,
                                 msg_t if st_t == "missing_input" else "",
                                 f"Năm gốc {base_year}: {msg_b}" if st_b == "missing_input" else "",
                             ] if p
                         )
                         results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "missing_input", w, src_trend))
                     else:
-                        comp_ok, comp_msg = _check_pair_comparability(row_t, row_base, f"gốc {base_year}")
-                        if not comp_ok or st_t == "not_comparable" or st_b == "not_comparable":
+                        comp_st, comp_msg = _check_pair_comparability(row_t, row_base, yr, f"gốc {base_year}")
+                        if comp_st == "not_comparable" or st_t == "not_comparable" or st_b == "not_comparable":
                             w = "; ".join(
                                 p for p in [
-                                    dup_warn,
-                                    comp_msg,
+                                    comp_msg if comp_st == "not_comparable" else "",
                                     msg_t if st_t == "not_comparable" else "",
                                     msg_b if st_b == "not_comparable" else "",
                                 ] if p
                             )
                             results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "not_comparable", w, src_trend))
-                        elif st_t == "invalid_input" or st_b == "invalid_input" or val_t is None or val_b is None:
+                        elif (
+                            comp_st == "invalid_input"
+                            or st_t == "invalid_input"
+                            or st_b == "invalid_input"
+                            or val_t is None
+                            or val_b is None
+                        ):
                             w = "; ".join(
                                 p for p in [
-                                    dup_warn,
+                                    comp_msg if comp_st == "invalid_input" else "",
                                     msg_t if st_t == "invalid_input" else "",
                                     f"Năm gốc {base_year}: {msg_b}" if st_b == "invalid_input" else "",
                                 ] if p
                             )
                             results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "invalid_input", w, src_trend))
                         elif val_b == 0:
-                            w = "; ".join(p for p in [dup_warn, f"Giá trị năm gốc ({base_year}) của {item} bằng 0"] if p)
+                            w = f"Giá trị năm gốc ({base_year}) của {item} bằng 0"
                             results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "zero_denominator", w, src_trend))
                         elif val_b < 0:
-                            w = "; ".join(p for p in [dup_warn, f"Giá trị năm gốc ({base_year}) của {item} âm ({val_b:,.2f})"] if p)
+                            w = f"Giá trị năm gốc ({base_year}) của {item} âm ({val_b:,.2f})"
                             results.append(_make_result_row(cid, yr, icb, m_trend, None, "index", "invalid_denominator", w, src_trend))
                         else:
                             idx_val = (val_t / val_b) * 100.0
-                            results.append(_make_result_row(cid, yr, icb, m_trend, idx_val, "index", "ok", dup_warn, src_trend))
+                            results.append(_make_result_row(cid, yr, icb, m_trend, idx_val, "index", "ok", "", src_trend))
 
     return pd.DataFrame(results, columns=RATIO_RESULT_COLUMNS)
 
@@ -455,7 +737,7 @@ def build_horizontal_summary_table(
     display_divisor: float = 1_000_000_000.0,
 ) -> pd.DataFrame:
     """Tạo bảng tổng hợp khoản mục × năm (giá trị gốc, chênh lệch, YoY %, chỉ số xu hướng)
-    phục vụ báo cáo và biểu đồ đường (giữ NaN tại năm thiếu, không nối giả bằng 0).
+    phục vụ báo cáo và biểu đồ đường (giữ NaN tại năm thiếu hoặc năm trùng khóa, không nối giả bằng 0).
     """
     cid = str(company_id).strip().upper()
     target_items = list(items) if items is not None else list(DEFAULT_HORIZONTAL_ITEMS)
@@ -464,7 +746,9 @@ def build_horizontal_summary_table(
     fin_c["_cid"] = fin_c["company_id"].astype(str).str.strip().str.upper()
     fin_c = fin_c[fin_c["_cid"] == cid]
 
-    res_c = horizontal_results_df[horizontal_results_df["company_id"].astype(str).str.strip().str.upper() == cid]
+    res_c = horizontal_results_df[
+        horizontal_results_df["company_id"].astype(str).str.strip().str.upper() == cid
+    ]
     res_lookup = {
         (int(r["year"]), str(r["metric"])): (r["value"], r["status"])
         for _, r in res_c.iterrows()
@@ -479,7 +763,8 @@ def build_horizontal_summary_table(
 
         for yr in years:
             sub = fin_c[fin_c["year"] == yr]
-            if not sub.empty:
+            # Chặn hiển thị giá trị gốc nếu năm bị trùng khóa (len(sub) != 1)
+            if len(sub) == 1:
                 v, st, _ = _extract_scaled_value(sub.iloc[0], item)
                 raw_row[str(yr)] = (v / display_divisor) if (st == "ok" and v is not None) else np.nan
             else:
@@ -501,9 +786,24 @@ def build_horizontal_summary_table(
 
 if __name__ == "__main__":
     sim_df = pd.DataFrame([
-        {"company_id": "SIM_HOR_FULL", "year": 2021, "industry_icb_l3": "DEMO", "currency": "VND", "unit": 1_000_000_000, "statement_scope": "consolidated", "source": "SIM", "revenue": 800},
-        {"company_id": "SIM_HOR_FULL", "year": 2024, "industry_icb_l3": "DEMO", "currency": "VND", "unit": 1_000_000_000, "statement_scope": "consolidated", "source": "SIM", "revenue": 1000, "assets_end": 1400, "operating_cash_flow": 150},
-        {"company_id": "SIM_HOR_FULL", "year": 2025, "industry_icb_l3": "DEMO", "currency": "VND", "unit": 1_000_000_000, "statement_scope": "consolidated", "source": "SIM", "revenue": 1200, "assets_end": 1600, "operating_cash_flow": 180},
+        {
+            "company_id": "SIM_HOR_FULL", "year": 2021, "industry_icb_l3": "DEMO",
+            "period_start": "2021-01-01", "period_end": "2021-12-31",
+            "currency": "VND", "unit": 1_000_000_000, "statement_scope": "consolidated",
+            "source": "BCTC_2021_SIM", "revenue": 800,
+        },
+        {
+            "company_id": "SIM_HOR_FULL", "year": 2024, "industry_icb_l3": "DEMO",
+            "period_start": "2024-01-01", "period_end": "2024-12-31",
+            "currency": "VND", "unit": 1_000_000_000, "statement_scope": "consolidated",
+            "source": "BCTC_2024_SIM", "revenue": 1000, "assets_end": 1400, "operating_cash_flow": 150,
+        },
+        {
+            "company_id": "SIM_HOR_FULL", "year": 2025, "industry_icb_l3": "DEMO",
+            "period_start": "2025-01-01", "period_end": "2025-12-31",
+            "currency": "VND", "unit": 1_000_000_000, "statement_scope": "consolidated",
+            "source": "BCTC_2025_SIM", "revenue": 1200, "assets_end": 1600, "operating_cash_flow": 180,
+        },
     ])
     out = run_horizontal_analysis(sim_df, items=["revenue", "assets_end", "operating_cash_flow"], base_year=2021)
-    print(out[out["year"] == 2025][["company_id", "year", "metric", "value", "unit", "status"]].to_string(index=False))
+    print(out[out["year"] == 2025][["company_id", "year", "metric", "value", "unit", "status", "source"]].to_string(index=False))
