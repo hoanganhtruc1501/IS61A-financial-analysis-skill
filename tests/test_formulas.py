@@ -212,6 +212,8 @@ def test_01_simulated_data_basic():
     assert math.isclose(_get_metric(res, "ocf_growth", "SIM_A", 2025)["value"], (200_000 - 2_100_000) / 2_100_000, rel_tol=1e-9)
     roa_25 = _get_metric(res, "ROA", "SIM_A", 2025)
     assert roa_25["status"] == STATUS_MISSING and pd.isna(roa_25["value"])
+    # Mã mô phỏng SIM_* luôn không đủ điều kiện benchmark
+    assert parse_traceable_source(_get_metric(res, "ROS", "SIM_A", 2025)["source"])["benchmark_eligible"] == "false"
 
 
 # =============================================================================
@@ -547,7 +549,6 @@ def test_07_validate_data_integration():
 
     assert _get_metric(r_main, "ROS")["status"] == STATUS_NOT_COMPARABLE
     assert _get_metric(r_cf, "FCF")["status"] == STATUS_NOT_COMPARABLE
-    # Chỉ tiêu bảng cân đối (stock/stock) vẫn tính được nhưng gắn cảnh báo kỳ ngắn và không đạt benchmark
     cr = _get_metric(r_main, "current_ratio")
     assert cr["status"] == STATUS_OK and math.isclose(float(cr["value"]), 2.0)
     assert parse_traceable_source(cr["source"])["benchmark_eligible"] == "false"
@@ -579,13 +580,11 @@ def test_08_market_ratios_and_fx_conversion():
             }
         ]
     )
-    # Chưa có tỷ giá -> FCF và PB phải not_comparable
     r_main_no_fx = calculate_financial_ratios(df)
     r_cf_no_fx = analyze_cash_flow(df)["ratios"]
     assert _get_metric(r_cf_no_fx, "FCF")["status"] == STATUS_NOT_COMPARABLE
     assert _get_metric(r_main_no_fx, "PB")["status"] == STATUS_NOT_COMPARABLE
 
-    # Có tỷ giá xác minh 25,000 VND/USD
     fx = {("USD", 2025): 25_000.0}
     r_main_fx = calculate_financial_ratios(df, fx_rates_to_vnd=fx)
     r_cf_fx = analyze_cash_flow(df, fx_rates_to_vnd=fx)["ratios"]
@@ -613,7 +612,7 @@ def test_09_industry_specific_transport_ratios():
                 "segment_profit": 250_000.0,
                 "port_throughput_teu": 1200.0,
                 "port_capacity_teu": 1000.0,
-                "fleet_vessels": 2.5,  # không nguyên -> invalid_input
+                "fleet_vessels": 2.5,
                 "fleet_capacity_dwt": 10_000.0,
                 "source": "OPS_PORT_X",
             }
@@ -658,7 +657,6 @@ def test_10_cash_flow_analysis_and_reconciliation():
     out = analyze_cash_flow(df)
     summary = out["summary"].iloc[0]
     assert bool(summary["ncf_reconciled"]) is True
-    # Thiếu fx_effect_on_cash -> không tự giả định fx = 0 để kết luận reconciled
     assert summary["cash_reconciliation_status"] == "unverified_missing_fx"
     assert bool(summary["cash_reconciled"]) is False
 
@@ -685,7 +683,6 @@ def test_11_dupont_and_benchmark_metadata():
     assert meta_ok["scope"] == "consolidated"
     assert meta_ok["benchmark_eligible"] == "true"
 
-    # Cố tình tạo sai lệch giữa ROE trực tiếp và ROE_DUPONT -> phải chặn benchmark
     tampered = r_main.copy()
     mask_roe = (tampered["company_id"] == "VSC_SIM") & (tampered["year"] == 2025) & (tampered["metric"] == "ROE")
     tampered.loc[mask_roe, "value"] = 0.25
@@ -817,13 +814,10 @@ def test_13_price_date_and_shares_outstanding_guards():
 def test_14_yoy_and_cagr_comparability_guards():
     df = pd.DataFrame(
         [
-            # Thiếu statement_scope -> not_comparable
             {"company_id": "NO_SC", "year": 2024, "currency": "VND", "unit": 1, "source": "S", "revenue": 100.0},
             {"company_id": "NO_SC", "year": 2025, "currency": "VND", "unit": 1, "source": "S", "revenue": 120.0},
-            # Lệch scope consolidated vs separate -> not_comparable
             {"company_id": "MIX_SC", "year": 2024, "statement_scope": "separate", "currency": "VND", "unit": 1, "source": "S", "revenue": 100.0},
             {"company_id": "MIX_SC", "year": 2025, "statement_scope": "consolidated", "currency": "VND", "unit": 1, "source": "S", "revenue": 120.0},
-            # Kỳ gốc âm -> invalid_denominator
             {"company_id": "NEG_B", "year": 2024, "statement_scope": "consolidated", "currency": "VND", "unit": 1, "source": "S", "net_income": -50.0},
             {"company_id": "NEG_B", "year": 2025, "statement_scope": "consolidated", "currency": "VND", "unit": 1, "source": "S", "net_income": 50.0},
         ]
@@ -840,7 +834,6 @@ def test_14_yoy_and_cagr_comparability_guards():
 # =============================================================================
 def test_15_default_analysis_period_and_unified_metadata():
     fin_df, _ = _build_full_58_dataset()
-    # Thêm năm 2020 (nền YoY cho 2021) và năm 2026 (ngoài 2021-2025)
     extra = pd.DataFrame(
         [
             {
@@ -871,14 +864,12 @@ def test_15_default_analysis_period_and_unified_metadata():
     years_default = set(r_default["year"].astype(int))
     assert 2020 not in years_default and 2026 not in years_default
     assert {2021, 2024, 2025}.issubset(years_default)
-    # Năm 2021 vẫn dùng được 2020 làm nền tính revenue_growth
     rg_2021 = _get_metric(r_default, "revenue_growth", "VSC_SIM", 2021)
     assert rg_2021["status"] == STATUS_OK and math.isclose(float(rg_2021["value"]), 0.25, rel_tol=1e-9)
 
     r_all_years = calculate_financial_ratios(df_all, include_all_years=True)
     assert {2020, 2021, 2024, 2025, 2026}.issubset(set(r_all_years["year"].astype(int)))
 
-    # Kiểm tra quy ước metadata chuẩn hóa 100% theo báo cáo kiểm tra
     dso_meta = parse_traceable_source(_get_metric(r_default, "DSO", "VSC_SIM", 2025)["source"])
     dpo_meta = parse_traceable_source(_get_metric(r_default, "DPO", "VSC_SIM", 2025)["source"])
     dsoc_meta = parse_traceable_source(_get_metric(r_default, "DSO_CREDIT", "VSC_SIM", 2025)["source"])
@@ -893,7 +884,6 @@ def test_15_default_analysis_period_and_unified_metadata():
     assert ccc_meta["proxy"] == "revenue_cogs_proxy"
     assert cccc_meta["proxy"] == "credit_direct_exact"
 
-    # Kiểm tra dòng không đủ điều kiện benchmark phải ghi benchmark_eligible=false
     r_cf = analyze_cash_flow(df_all)["ratios"]
     fcf_2021_meta = parse_traceable_source(_get_metric(r_cf, "FCF", "VSC_SIM", 2021)["source"])
     assert fcf_2021_meta["source"] == "BCTC_SIM_2021"
@@ -927,7 +917,6 @@ def test_16_integration_with_industry_benchmark():
                 "total_debt": 400.0,
             }
         )
-    # 1 DN VCSH âm + 1 DN mô phỏng SIM_* phải bị loại khỏi tập benchmark ROE
     rows.append(
         {
             "company_id": "PEER_NEG_EQ",
@@ -984,10 +973,9 @@ def test_16_integration_with_industry_benchmark():
         meta = parse_traceable_source(r["source"])
         assert {"source", "scope", "method", "proxy", "benchmark_eligible"}.issubset(meta.keys())
         assert meta["benchmark_eligible"] in {"true", "false"}
-        if r["status"] != STATUS_OK:
+        if r["status"] != STATUS_OK or str(r["company_id"]).upper().startswith("SIM_"):
             assert meta["benchmark_eligible"] == "false"
 
-    # Chạy tích hợp trực tiếp nếu scripts/industry_benchmark.py đã có apply_industry_benchmark
     try:
         import industry_benchmark as ib  # type: ignore[import-not-found]
     except ImportError:
