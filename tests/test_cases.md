@@ -1,51 +1,57 @@
 # Kiểm thử độc lập Financial Analysis Skill
 
-**Huy · work/tests · 22/12/2026**  
-**Kết luận: chưa đủ điều kiện nghiệm thu.** Báo cáo còn làm mất cảnh báo, ba module của PR #7 lỗi khi import và chưa có trình chạy đầu cuối.
+**Huy · work/tests · 23/12/2026 · [PR #8](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/pull/8)**
 
-## 1. Phạm vi, phiên bản và cách tái lập
+**Chưa đề nghị nghiệm thu.** Lệnh chạy toàn bộ dừng khi nạp mô-đun phân tích ngang. Khi tiếp tục chạy các tệp nạp được, có **116 đạt, 18 thất bại, 1 bỏ qua và 1 lỗi thu thập**. Chưa thể chạy quy trình đầu cuối.
 
-- Mốc đối chiếu là [main 3999275](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/3999275b062c9759a96cdc29cc1ae2d5cc256760). Chỉ thay đổi năm tệp trong `tests/`. Nhóm trưởng duyệt tích hợp. Lượng, Công và Trung kiểm tra chéo các phần tương ứng dưới đây. Đây là đề nghị duyệt, chưa có xác nhận của reviewer.
-- [PR #7, 96265a3](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/96265a33f8b8454fa08c35c1e734781594c8a35c) cung cấp bốn module phân tích nâng cao. Dùng validator hiện hành trên main. Bản PR #1 cũ khác main. Không thay references bằng tài liệu chưa hợp nhất từ PR #2 và #3.
+## 1. Phạm vi và cách chạy lại
+
+- Đã chạy thử cục bộ trên commit [`09f4c90d2b078139a0d45e3f71dcc8e39181d1de`](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/09f4c90d2b078139a0d45e3f71dcc8e39181d1de), đã tích hợp [main `c281d63`](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/c281d6397ed9d1aa6e402f6c55f51cdc501b00ce). Commit ghi nhật ký tiếp theo chỉ thay đổi tài liệu.
+- Giữ nguyên 16 hàm kiểm thử của Công và cả hai workbook của Huy tại `93e4810`. Giữ nguyên đáp án, sai số và công thức. Các thay đổi của PR #8 nằm trong `tests/`.
+- `calculate_financial_ratios` nhận `target_years`. Đã bỏ hai đối số cũ `cagr_base_year` và `cagr_end_year`. Ca `test_cagr_window_with_support_year` đạt. Năm 2020 chỉ hỗ trợ YoY 2021. CAGR 2021–2025 dùng bốn khoảng, kể cả khi thiếu 2022–2023. Báo cáo R01 lấy đúng ba chỉ tiêu của 2025.
+- Với SIM_STD, kiểm tra nhãn VND rồi quy đổi kết quả vốn lưu động, nợ ròng và FCF về tỷ đồng để so với số liệu gốc. Formula63 đối chiếu trực tiếp theo đơn vị của workbook.
 - Ưu tiên `financial-analysis-skill/assets/input_template.xlsx`, `references/data_dictionary.md`, `financial_formulas.md`, các tệp công thức nêu trong Formula63, `horizontal_analysis.md`, `vertical_analysis.md`, `industry_benchmark.md`, `regression_guidelines.md`, `ratio_interpretation.md` và `ethics.md`.
 - Mẫu đích của nhóm gồm GMD, VSC, TMS, PVT, HAH. TMS là đối tượng đánh giá. Trung vị của mẫu không đại diện toàn ngành. Năm 2020 chỉ làm mốc. Không có số liệu thực hoặc kết luận đầu tư trong các tệp thử.
 - Đã chạy trên Windows, Python 3.12.14, pandas 2.2.3, NumPy 1.26.4, openpyxl 3.1.5, SciPy 1.14.1, statsmodels 0.14.4, pytest 8.3.5. Không sửa requirements. Từ thư mục gốc của repository, chuẩn bị môi trường theo `python -m pip install -r requirements.txt`.
 
 ```sh
-python -m pytest tests -q -rs --tb=short
-python -m pytest tests/test_formulas.py tests/test_capm.py -q -rs --tb=short
-python -m pytest tests/test_formulas.py -q -k validator
-python -m pytest tests/test_formulas.py -q -k formula63_core
-python -m pytest tests/test_formulas.py -q -k cash_flow
-python -m pytest tests/test_formulas.py -q -k dupont
-python -m pytest tests/test_formulas.py -q -k report
-python -m pytest tests/test_formulas.py -q -k "horizontal or vertical or benchmark"
-python -m pytest tests/test_capm.py -q
+python -m pytest tests -q -rsf --tb=short
+python -m pytest tests -q -rsf --tb=short --continue-on-collection-errors
+python -m pytest tests/test_formulas.py -q -k "formula63_core or cagr_window"
+python -m pytest tests/test_formulas.py -q -k "horizontal or vertical or benchmark or report or integration_entrypoint"
+python -m pytest tests/test_capm.py tests/test_validate_data.py -q
 ```
 
-## 2. Nhật ký chạy
+## 2. Kết quả kiểm thử và các lỗi cần xử lý
 
-| Bản thử | Phạm vi | Kết quả pytest |
-|---|---|---|
-| main gốc | Trước khi cập nhật tests | 1 failed, 11 passed in 18.89s |
-| main + 5 tệp của Huy | Toàn bộ tests | 1 failed, 92 passed, 17 skipped in 17.94s |
-| main + 4 module nguyên bản của PR #7 | Chỉ test_formulas và test_capm của Huy | 5 failed, 104 passed, 1 skipped in 22.51s |
-| Thêm cả test_advanced_analysis.py của PR #7 | Toàn thư mục | Dừng khi thu thập, 1 lỗi import tại test_advanced_analysis.py:45. Chưa chạy test trong lượt này. |
-| Bản chẩn đoán cục bộ, thay dòng tên nhánh đầu 3 module bằng dấu mở chuỗi ba nháy | Hai tệp test của Huy, không đưa sửa đổi module lên GitHub | 1 failed, 108 passed, 1 skipped in 21.89s |
+Lệnh đầu dừng tại `tests/test_advanced_analysis.py:45` khi nhập `horizontal_analysis`. Chưa có ca nào chạy trong lượt này. Bảng dưới đây chỉ tính lượt thứ hai với `--continue-on-collection-errors`.
 
-Các lượt chạy riêng có ca trùng với lượt tổng, không cộng dồn. Trên main, 7 ca validator, 58 ca Formula63 lõi, 2 ca dòng tiền và 2 ca DuPont đạt. Báo cáo đạt 1, lỗi 1. Trên mã CAPM của PR #7 đạt 12/12. Bản chẩn đoán chạy riêng 4 ca ngang, dọc và benchmark đều đạt.
+| Tệp | Đạt | Thất bại | Bỏ qua | Lỗi thu thập |
+|---|---:|---:|---:|---:|
+| test_formulas.py | 96 | 18 | 1 | 0 |
+| test_capm.py | 12 | 0 | 0 | 0 |
+| test_validate_data.py | 8 | 0 | 0 | 0 |
+| test_advanced_analysis.py | — | — | — | 1 |
+| **Tổng** | **116** | **18** | **1** | **1** |
 
-**Lý do bỏ qua trên main** gồm 12 ca chưa có capm_analysis.py, 1 ca ngang, 1 ca dọc, 2 ca benchmark và 1 ca điểm vào vì các tệp tương ứng rỗng. Khi bốn module PR #7 có mặt, chỉ còn bỏ qua điểm vào. Tệp có nội dung nhưng lỗi import vẫn báo lỗi.
+Trong 16 ca của Công, 15 đạt và ca 16 bị chặn ở bước nhập benchmark. Trong 58 ca `test_formula63_core`, 50 đạt và 8 sai mã. F50–F54 nằm trong hai ca ngang và dọc, chưa thể kiểm tra giá trị. Cả 16 ca biên E01–E16 đều đạt. Các nhóm này đã nằm trong bảng trên.
 
-### Sự cố cần xử lý và cách tái hiện
+| Mã | Phụ trách | Hiện tượng và bước kiểm tra lại | Số ca thất bại |
+|---|---|---|---:|
+| QA02 | Nhóm trưởng | `test_report_limits` nhận `nan`, thiếu trạng thái `missing_input` và cảnh báo “Thiếu tài sản đầu kỳ”. Cần hiển thị N/A, trạng thái và cảnh báo trong `generate_report.py`. | 1 |
+| QA03 | Trung | Dòng `work/advanced-analysis` ở đầu `horizontal_analysis.py:1`, `vertical_analysis.py:2` và `industry_benchmark.py:1` gây SyntaxError tại dòng 25, 23 và 1094. Ảnh hưởng H01, V02, B01, B02 và `test_16_integration_with_industry_benchmark`. Ngoài 5 ca này còn 1 lỗi thu thập. | 5 |
+| QA04 | Nhóm trưởng | `run_analysis.py` trống. Ca `test_integration_entrypoint` được bỏ qua. Cần chạy từ workbook đến báo cáo sau khi có điểm vào chính thức. | 0 |
+| QA06 | Công | F55–F60, F62–F63 và `test_all_58_formulas_exact_values` không tìm được mã chuẩn. Ca `test_transport_all_and_total_segment_no_suffix` còn phát hiện hậu tố cho ALL và TOTAL. Xem đối chiếu dưới đây. | 10 |
+| QA07 | Công và nhóm trưởng | `test_market_ratios_conditions_and_pb_fx_conversion` nhận `ok` cho market_cap khi ngày giá 31/12/2025 và ngày cổ phiếu 30/06/2025. Ca cũ kỳ vọng `not_comparable`. Cần xác nhận trường `shares_date` và ngưỡng 31 ngày. | 1 |
+| QA08 | Công và nhóm trưởng | `test_edge_zero_negative_equity_scope_and_proxy_credit` nhận `missing_input` cho NO_INV có `inventory_applicable=False`. Ca cũ kỳ vọng `not_applicable`. Cần xác nhận cách khai báo hàng tồn kho không áp dụng. | 1 |
 
-| Mã | Vị trí, người xử lý | Cách tái hiện, kỳ vọng và thực tế | Trạng thái |
-|---|---|---|---|
-| QA01 | tests/test_formulas.py, ca NEG_EQ · Huy | Bản gốc thiếu cả total_debt và cash khiến net_debt_to_ebitda trả missing_input trước khi xét EBITDA âm. Bổ sung 100 và 20 cho tử số, giữ kỳ vọng invalid_denominator. Kiểm tra riêng tử số thiếu bằng test_missing_net_debt_before_ebitda. | Đã kiểm tra lại, đạt cả hai |
-| QA02 | scripts/generate_report.py:5,10 · Nhóm trưởng | Chạy `-k test_report_limits`. ROA trống kèm missing_input và “Thiếu tài sản đầu kỳ” phải xuất N/A, trạng thái và cảnh báo. Hiện in nan và bỏ hai trường, người đọc không biết nguyên nhân. | Lỗi trên main và PR #7 |
-| QA03 | PR #7, scripts/horizontal_analysis.py:1, vertical_analysis.py:2, industry_benchmark.py:1 · Trung | Chạy `-k "horizontal or vertical or benchmark"`. Dòng work/advanced-analysis đứng ngoài chuỗi tài liệu. Python báo SyntaxError ở dòng 25, 23 và 1094 tương ứng. Mong đợi import được và giữ đúng hợp đồng dữ liệu. Kiểm tra lại dấu mở chuỗi rồi chạy lại bản chính thức. | 4 ca lỗi import trên PR #7 |
-| QA04 | scripts/run_analysis.py:1 · Nhóm trưởng | Chạy `-k integration_entrypoint`. Tệp trống. Bổ sung giao diện đã thống nhất rồi chạy từ workbook đến báo cáo, kiểm tra nguồn và dữ liệu SIM. Kiểm thử điểm vào chỉ kiểm tra khả năng nạp hàm. | Chờ bàn giao |
-| QA05 | references/industry_benchmark.md:1 · Nhóm trưởng và Trung | Tệp trên main bắt đầu bằng mã Python. Xác nhận lại tài liệu chuẩn. Hiện đối chiếu ngưỡng với phần mô tả đầu tệp và financial_formulas.md mục C. | Chờ xác nhận |
+### Quy ước mã cần xác nhận với Công
+
+Theo [industry_specific_ratios.md](../financial-analysis-skill/references/industry_specific_ratios.md#L17-L21), phân khúc cụ thể dùng `metric_code__segment_id`. Mã trống, ALL và TOTAL không thêm hậu tố. Ví dụ F55 yêu cầu `port_utilization__PORT` nhưng hàm trả `port_utilization::PORT`. Tám giá trị SIM_B khớp khi đối chiếu riêng theo tên và phân khúc. Các ca kiểm thử vẫn so khớp chính xác mã trong Excel. F61 không có hậu tố và đã đạt. Cần thống nhất đầu ra của hàm và khóa dùng cho benchmark trước khi duyệt.
+
+### Kiểm tra tích hợp bổ sung
+
+Trên bản sao cục bộ của `4dd4aae`, thử thay dòng tên nhánh ở ba tệp QA03 bằng dấu mở chuỗi tài liệu. Lượt chẩn đoán có 131 đạt, 15 thất bại và 1 bỏ qua. Bốn ca H01, V02, B01, B02 chạy được. Ca 16 nhận 0 thay vì 5 doanh nghiệp so sánh cho PEER_3. Ca xuất Excel của `test_advanced_analysis.py` gặp WinError 32 khi dọn tệp `capm_out.xlsx` trên Windows. Cần kiểm tra việc đóng workbook. Không đưa các chỉnh sửa chẩn đoán lên GitHub và không cộng lượt này vào bảng kết quả.
 
 ## 3. Dữ liệu thử và hợp đồng đầu ra
 
@@ -57,9 +63,9 @@ Các lượt chạy riêng có ca trùng với lượt tổng, không cộng d�
 
 ## 4. Ma trận 63 công thức
 
-Đầu vào SIM_B năm 2025, cùng phạm vi hợp nhất. Dữ liệu 2024 dùng cho tăng trưởng, 2021 làm gốc xu hướng và CAGR. Tỷ số lưu thập phân. Mỗi ca yêu cầu status ok, nguồn không rỗng và đơn vị đúng. Cảnh báo không chặn được giữ nguyên. Mã F50–F54 thuộc Trung, các mã khác thuộc Công. Cột cuối phản ánh main, xem QA03 khi ghép PR #7.
+Đầu vào SIM_B năm 2025, cùng phạm vi hợp nhất. Dữ liệu 2024 dùng cho tăng trưởng, 2021 làm gốc xu hướng và CAGR. Tỷ số lưu thập phân. Mỗi ca yêu cầu status ok, nguồn không rỗng và đơn vị đúng. Cảnh báo không chặn được giữ nguyên. Mã F50–F54 thuộc Trung, các mã khác thuộc Công. Cột cuối phản ánh commit đã kiểm thử ở mục 1.
 
-| ID | Mã kết quả | Hàm | Tính độc lập | Kỳ vọng | Đơn vị | main |
+| ID | Mã kết quả | Hàm | Tính độc lập | Kỳ vọng | Đơn vị | Kết quả |
 |---|---|---|---|---:|---|---|
 | F01 | `gross_margin` | calculate_financial_ratios | `480/1200` | 0.4 | ratio | Đạt |
 | F02 | `ebit_margin` | calculate_financial_ratios | `175/1200` | 0.145833333333 | ratio | Đạt |
@@ -110,26 +116,26 @@ Các lượt chạy riêng có ca trùng với lượt tổng, không cộng d�
 | F47 | `market_cap` | calculate_financial_ratios | `24000*50000000` | 1200000000000 | VND | Đạt |
 | F48 | `PE` | calculate_financial_ratios | `24000/2000` | 12 | times | Đạt |
 | F49 | `PB` | calculate_financial_ratios | `1200/600` | 2 | times | Đạt |
-| F50 | `horizontal_change_revenue` | run_horizontal_analysis | `(1200-1000)*1e9` | 200000000000 | money | Chờ mã |
-| F51 | `horizontal_growth_revenue` | run_horizontal_analysis | `200/1000` | 0.2 | ratio | Chờ mã |
-| F52 | `trend_index_revenue` | run_horizontal_analysis | `1200/800*100` | 150 | index | Chờ mã |
-| F53 | `vertical_is_cogs` | run_vertical_analysis | `720/1200` | 0.6 | ratio | Chờ mã |
-| F54 | `vertical_bs_current_assets` | run_vertical_analysis | `550/1600` | 0.34375 | ratio | Chờ mã |
-| F55 | `port_utilization__PORT` | calculate_financial_ratios | `180000/240000` | 0.75 | ratio | Đạt |
-| F56 | `port_revenue_per_teu__PORT` | calculate_financial_ratios | `360e9/180000` | 2000000 | VND/TEU | Đạt |
-| F57 | `shipping_revenue_per_teu__SHIP_CONT` | calculate_financial_ratios | `360e9/120000` | 3000000 | VND/TEU | Đạt |
-| F58 | `revenue_per_ton__BULK` | calculate_financial_ratios | `360e9/900000` | 400000 | VND/ton | Đạt |
-| F59 | `fuel_cost_ratio__SHIP_CONT` | calculate_financial_ratios | `60/360` | 0.166666666667 | ratio | Đạt |
-| F60 | `segment_margin__PORT` | calculate_financial_ratios | `54/360` | 0.15 | ratio | Đạt |
+| F50 | `horizontal_change_revenue` | run_horizontal_analysis | `(1200-1000)*1e9` | 200000000000 | money | Bị chặn QA03 |
+| F51 | `horizontal_growth_revenue` | run_horizontal_analysis | `200/1000` | 0.2 | ratio | Bị chặn QA03 |
+| F52 | `trend_index_revenue` | run_horizontal_analysis | `1200/800*100` | 150 | index | Bị chặn QA03 |
+| F53 | `vertical_is_cogs` | run_vertical_analysis | `720/1200` | 0.6 | ratio | Bị chặn QA03 |
+| F54 | `vertical_bs_current_assets` | run_vertical_analysis | `550/1600` | 0.34375 | ratio | Bị chặn QA03 |
+| F55 | `port_utilization__PORT` | calculate_financial_ratios | `180000/240000` | 0.75 | ratio | Sai mã QA06 |
+| F56 | `port_revenue_per_teu__PORT` | calculate_financial_ratios | `360e9/180000` | 2000000 | VND/TEU | Sai mã QA06 |
+| F57 | `shipping_revenue_per_teu__SHIP_CONT` | calculate_financial_ratios | `360e9/120000` | 3000000 | VND/TEU | Sai mã QA06 |
+| F58 | `revenue_per_ton__BULK` | calculate_financial_ratios | `360e9/900000` | 400000 | VND/ton | Sai mã QA06 |
+| F59 | `fuel_cost_ratio__SHIP_CONT` | calculate_financial_ratios | `60/360` | 0.166666666667 | ratio | Sai mã QA06 |
+| F60 | `segment_margin__PORT` | calculate_financial_ratios | `54/360` | 0.15 | ratio | Sai mã QA06 |
 | F61 | `fixed_asset_intensity` | calculate_financial_ratios | `1000/1600` | 0.625 | ratio | Đạt |
-| F62 | `fleet_dwt_per_vessel__SHIP_CONT` | calculate_financial_ratios | `500000/10` | 50000 | DWT/vessel | Đạt |
-| F63 | `fleet_teu_per_vessel__SHIP_CONT` | calculate_financial_ratios | `14000/10` | 1400 | TEU/vessel | Đạt |
+| F62 | `fleet_dwt_per_vessel__SHIP_CONT` | calculate_financial_ratios | `500000/10` | 50000 | DWT/vessel | Sai mã QA06 |
+| F63 | `fleet_teu_per_vessel__SHIP_CONT` | calculate_financial_ratios | `14000/10` | 1400 | TEU/vessel | Sai mã QA06 |
 
 ## 5. Ca biên tách riêng
 
 Mỗi biến đổi áp dụng duy nhất trên bản sao SIM_B 2025. Các lỗi validator dùng validate_workbook trên tệp tạm. Các ca còn lại gọi calculate_financial_ratios cùng các module dòng tiền và DuPont. NULL biểu thị thiếu. Nếu kết quả không tính được thì kiểm tra cả giá trị trống và cảnh báo.
 
-| ID | Thay đổi | Trường kiểm tra | Giá trị | Status hoặc mã | Cảnh báo | Phụ trách | main |
+| ID | Thay đổi | Trường kiểm tra | Giá trị | Status hoặc mã | Cảnh báo | Phụ trách | Kết quả |
 |---|---|---|---|---|---|---|---|
 | E01 | assets_begin=NULL · Thiếu đầu kỳ, bỏ cả 2024 | ROA | N/A | missing_input | Bắt buộc | Công | Đạt |
 | E02 | current_liabilities=0 · Nợ ngắn hạn bằng 0 | current_ratio | N/A | zero_denominator | Bắt buộc | Công | Đạt |
@@ -150,9 +156,9 @@ Mỗi biến đổi áp dụng duy nhất trên bản sao SIM_B 2025. Các lỗi
 
 ## 6. Phân tích nâng cao và CAPM
 
-Trung kiểm tra chéo. Các ca dưới đây đều chờ mã trên main. Trạng thái bên phải là trên bốn tệp lấy từ PR #7, không tính bản chẩn đoán là bản bàn giao.
+Các ca H01, V02, B01 và B02 thất bại khi nạp mã. 12 ca CAPM độc lập chạy được trong test_capm.py.
 
-| ID | Module và điều kiện | Kỳ vọng, trạng thái và cảnh báo | PR #7 |
+| ID | Module và điều kiện | Kỳ vọng, trạng thái và cảnh báo | Kết quả |
 |---|---|---|---|
 | H01 | horizontal_analysis.run_horizontal_analysis, gốc 0, âm, thiếu, khác phạm vi | Lần lượt zero_denominator, invalid_denominator, missing_input, not_comparable. Giữ chênh lệch tuyệt đối khi đủ dữ liệu. | Lỗi QA03 |
 | V02 | vertical_analysis.run_vertical_analysis, doanh thu và tổng tài sản bằng 0 | Hai tỷ trọng trống kèm zero_denominator và cảnh báo | Lỗi QA03 |
@@ -171,6 +177,8 @@ Trung kiểm tra chéo. Các ca dưới đây đều chờ mã trên main. Trạ
 
 Dữ liệu CAPM mô phỏng dùng Rf tháng 0,002 và giá đầu 100. Mỗi chu kỳ bốn tháng, lợi suất thị trường vượt trội x lần lượt là −0,02, −0,01, 0,01, 0,02. Sai số e lần lượt là 0,001, −0,001, −0,001, 0,001. Vì tổng e và tổng x·e đều bằng 0, hồi quy có hệ số chặn trên 36 hoặc 60 tháng phải thu lại đúng alpha và beta. Giả định định giá riêng dùng Rf năm 4% và ERP 6%. Không lấy alpha cộng vào Ke.
 
-## 7. Điều kiện chạy lại
+## 7. Điều kiện chạy lại và nghiệm thu
 
-Sau khi có bản sửa, chạy lại cả thư mục từ gốc, bao gồm test_advanced_analysis.py nếu đã được hợp nhất. Đối chiếu lại lỗi QA02–QA05, xác nhận lệnh đầu cuối với nhóm trưởng, kiểm tra báo cáo không lẫn SIM với dữ liệu doanh nghiệp. Ghi SHA và số ca của lượt mới trước khi duyệt. Chưa nghiệm thu dữ liệu TMS thực tế.
+1. Khi Trung cập nhật ba tệp QA03, chạy lại lệnh đầu ở mục 1 trên commit mới. Kiểm tra đủ các ca nâng cao, benchmark và xuất Excel trên Windows.
+2. Cùng Công đối chiếu các khóa ở QA06, hai điều kiện QA07–QA08 và số doanh nghiệp trong ca 16. Kiểm tra lại R02 với nhóm trưởng.
+3. Chạy quy trình chính thức từ đầu vào đến báo cáo, kiểm tra nguồn, cảnh báo và tách dữ liệu SIM khỏi dữ liệu thực. Ghi SHA và kết quả mới trước khi đề nghị duyệt PR #8. Chưa nghiệm thu dữ liệu TMS thực tế.
