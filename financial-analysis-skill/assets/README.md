@@ -56,7 +56,7 @@
 
 ---
 
-## 6. Cài đặt, sử dụng `validate_data.py` và điều kiện chuyển dữ liệu
+## 6. Cài đặt, sử dụng `validate_data.py` và điều kiện bàn giao
 
 ### 6.1. Cài đặt thư viện Python
 

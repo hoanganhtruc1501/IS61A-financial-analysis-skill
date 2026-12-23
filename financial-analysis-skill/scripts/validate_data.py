@@ -125,6 +125,18 @@ FINANCIALS_MONEY_FIELDS: List[str] = [
     "market_cap",
 ]
 
+FINANCIALS_CORE_METRIC_FIELDS: List[str] = [
+    "revenue",
+    "net_income",
+    "operating_cash_flow",
+    "assets_end",
+    "equity_end",
+    "total_liabilities",
+    "cash_end",
+    "stock_price",
+    "shares_outstanding",
+]
+
 FINANCIALS_NON_SCALED_NUMERIC: List[str] = [
     "stock_price", "shares_outstanding", "weighted_average_shares", "eps",
 ]
@@ -377,6 +389,23 @@ def _check_level_b_fields(
             )
 
 
+def _row_has_financial_figures(
+    parsed_money: Dict[str, Optional[float]],
+    df_fin: pd.DataFrame,
+    idx: int,
+) -> bool:
+    if any(
+        parsed_money.get(f) is not None
+        for f in FINANCIALS_CORE_METRIC_FIELDS
+        if f in FINANCIALS_MONEY_FIELDS
+    ):
+        return True
+    for ncol in ("stock_price", "shares_outstanding"):
+        if ncol in df_fin.columns and not _is_blank(df_fin.at[idx, ncol]):
+            return True
+    return False
+
+
 def validate_workbook(
     workbook_path: str | Path,
     strict_required_sheets: bool = True,
@@ -494,6 +523,7 @@ def validate_workbook(
     df_fin["_period_months"] = None
     df_fin["_period_days"] = None
     seen_fin_keys: Set[Tuple[str, int]] = set()
+    populated_financial_keys: Set[str] = set()
     scopes_by_company: Dict[str, Set[str]] = {}
     currencies_by_company: Dict[str, Set[str]] = {}
     years_by_company: Dict[str, Set[int]] = {}
@@ -768,12 +798,36 @@ def validate_workbook(
         if cash_v is not None and ce_v is not None:
             _check_tie_out(issues, row_key, "cash (BS) = cash_end (CF)", cash_v, ce_v, ce_v, "cash_ratio,net_debt")
 
+        if _row_has_financial_figures(parsed_money, df_fin, idx):
+            populated_financial_keys.add(row_key)
+        elif mode == "data" and yr_val is not None:
+            _add_issue(
+                issues,
+                "WARNING",
+                "METADATA_ONLY_ROW",
+                "Financials",
+                row_key,
+                "revenue",
+                "Dòng chỉ có thông tin định danh/khung, không có số liệu tài chính thực tế.",
+                affected_metrics="all_metrics",
+                non_comparable=True,
+            )
+            row_non_comp = True
+
         df_fin.at[idx, "_non_comparable"] = row_non_comp
         if row_non_comp:
             blocked_records["Financials"].append(row_key)
 
     if mode == "data" and len(valid_record_keys["Financials"]) == 0:
-        _add_issue(issues, "ERROR", "EMPTY_FINANCIALS_DATA", "Financials", "ALL", "", "Workbook không có bản ghi tài chính hợp lệ nào trong chế độ data.")
+        _add_issue(
+            issues, "ERROR", "EMPTY_FINANCIALS_DATA", "Financials", "ALL", "",
+            "Workbook không có bản ghi tài chính hợp lệ nào trong chế độ data.",
+        )
+    elif mode == "data" and len(populated_financial_keys) == 0:
+        _add_issue(
+            issues, "ERROR", "NO_FINANCIAL_FIGURES_DATA", "Financials", "ALL", "",
+            "Workbook chỉ chứa dòng khung/định danh, không có số liệu tài chính thực tế để kiểm tra ở chế độ data.",
+        )
 
     for cid, scopes in scopes_by_company.items():
         if len(scopes) > 1:
@@ -993,6 +1047,7 @@ def validate_workbook(
             "warnings": warn_count,
             "fatal_stop": False,
             "financials_rows": len(df_fin),
+            "populated_financial_rows": len(populated_financial_keys),
             "market_monthly_rows": len(df_mkt),
             "transport_operations_rows": len(df_to),
             "sources_rows": len(df_src),
