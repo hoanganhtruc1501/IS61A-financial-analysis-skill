@@ -211,5 +211,56 @@ class TestValidateData(unittest.TestCase):
             VD._validate_currency_value(fx_issues, "Financials", "HAH_2025", " eur ")
             self.assertTrue(any(i.code == "FX_RATE_REQUIRED" and i.severity == "WARNING" for i in fx_issues))
 
+
+    def test_simulated_company_id_warns_in_all_three_sheets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sim_all.xlsx"
+            wb = _make_workbook(path)
+
+            fin_hdr = VD.EXPECTED_HEADERS["Financials"]
+            fin_row = {k: None for k in fin_hdr}
+            fin_row.update({
+                "company_id": "SIM_HAH",
+                "industry_icb_l3": "2777",
+                "year": 2025,
+                "currency": "VND",
+                "unit": 1000000000,
+                "statement_scope": "consolidated",
+                "period_start": "2025-01-01",
+                "period_end": "2025-12-31",
+                "revenue": 1000.0,
+                "source": "BCTC",
+            })
+            wb["Financials"].append([fin_row[k] for k in fin_hdr])
+
+            mkt_hdr = VD.EXPECTED_HEADERS["Market_Monthly"]
+            mkt_row = {k: None for k in mkt_hdr}
+            mkt_row.update({
+                "company_id": "SIM_HAH",
+                "period_month": "2025-12",
+                "source": "SIM",
+            })
+            wb["Market_Monthly"].append([mkt_row[k] for k in mkt_hdr])
+
+            ops_hdr = VD.EXPECTED_HEADERS["Transport_Operations"]
+            ops_row = {k: None for k in ops_hdr}
+            ops_row.update({
+                "company_id": "SIM_HAH",
+                "year": 2025,
+                "period_end": "2025-12-31",
+                "statement_scope": "consolidated",
+                "currency": "VND",
+                "unit": 1000000000,
+                "segment_id": "SEG1",
+                "source": "SIM",
+            })
+            wb["Transport_Operations"].append([ops_row[k] for k in ops_hdr])
+            wb.save(path)
+
+            res = VD.validate_workbook(path, mode="data")
+            sim_sheets = {i.sheet for i in res.warnings if i.code == "SIMULATED_DATA_IN_REAL_SHEET"}
+            self.assertEqual(sim_sheets, {"Financials", "Market_Monthly", "Transport_Operations"})
+
+
 if __name__ == "__main__":
     unittest.main()
