@@ -360,6 +360,76 @@ BLOCKING_LEVEL_B_FIELDS: Dict[str, Set[str]] = {
 }
 
 
+ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+COMMON_ISO_CURRENCIES = {
+    "AED", "AUD", "BRL", "CAD", "CHF", "CNY", "EUR", "GBP", "HKD",
+    "IDR", "INR", "JPY", "KRW", "MYR", "PHP", "SGD", "THB", "USD", "VND",
+}
+
+
+def _validate_currency_value(
+    issues: List[ValidationIssue],
+    sheet: str,
+    row_key: str,
+    raw_val: object,
+    *,
+    missing_severity: str = "ERROR",
+    affected_metrics: str = "FCF,PB,money_benchmarks",
+) -> str:
+    if _is_blank(raw_val):
+        _add_issue(
+            issues,
+            missing_severity,
+            "MISSING_CURRENCY",
+            sheet,
+            row_key,
+            "currency",
+            f"Thiếu currency trong {sheet}.",
+            affected_metrics,
+        )
+        return ""
+
+    curr_norm = str(raw_val).strip().upper()
+    if not ISO_CURRENCY_RE.fullmatch(curr_norm):
+        _add_issue(
+            issues,
+            "ERROR",
+            "INVALID_CURRENCY_FORMAT",
+            sheet,
+            row_key,
+            "currency",
+            f"Mã tiền tệ không hợp lệ ({raw_val!r}) trong {sheet}; yêu cầu mã ISO 3 chữ cái.",
+            affected_metrics,
+        )
+        return curr_norm
+
+    if curr_norm not in COMMON_ISO_CURRENCIES:
+        _add_issue(
+            issues,
+            "ERROR",
+            "INVALID_CURRENCY_CODE",
+            sheet,
+            row_key,
+            "currency",
+            f"Mã tiền tệ không thuộc chuẩn ISO hỗ trợ ({curr_norm}) trong {sheet}.",
+            affected_metrics,
+        )
+        return curr_norm
+
+    if curr_norm not in {"VND", "USD"}:
+        _add_issue(
+            issues,
+            "WARNING",
+            "FX_RATE_REQUIRED",
+            sheet,
+            row_key,
+            "currency",
+            f"Đồng tiền {curr_norm} cần tỷ giá có nguồn xác minh nếu quy đổi VND.",
+            affected_metrics,
+        )
+    return curr_norm
+
+
 def _check_level_b_fields(
     issues: List[ValidationIssue],
     sheet_name: str,
@@ -581,16 +651,17 @@ def validate_workbook(
         else:
             df_fin.at[idx, "industry_icb_l3"] = str(icb).strip()
 
-        curr = row.get("currency")
-        if _is_blank(curr):
-            _add_issue(issues, missing_meta_sev, "MISSING_CURRENCY", "Financials", row_key, "currency", "Thiếu currency trong Financials.", affected_metrics="FCF,PB,money_benchmarks")
-            curr_norm = ""
-        else:
-            curr_norm = str(curr).strip().upper()
+        curr_norm = _validate_currency_value(
+            issues,
+            "Financials",
+            row_key,
+            row.get("currency"),
+            missing_severity=missing_meta_sev,
+            affected_metrics="FCF,PB,money_benchmarks",
+        )
+        if curr_norm:
             df_fin.at[idx, "currency"] = curr_norm
             currencies_by_company.setdefault(cid, set()).add(curr_norm)
-            if curr_norm not in {"VND", "USD"}:
-                _add_issue(issues, "WARNING", "FX_RATE_REQUIRED", "Financials", row_key, "currency", f"Đồng tiền {curr_norm} cần tỷ giá có nguồn xác minh nếu quy đổi VND.", "FCF,PB,money_benchmarks")
 
         unit_val: Optional[int] = None
         if _is_blank(row.get("unit")):
