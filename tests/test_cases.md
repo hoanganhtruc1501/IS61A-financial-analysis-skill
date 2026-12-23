@@ -2,11 +2,11 @@
 
 **Huy · work/tests · 23/12/2026 · [PR #8](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/pull/8)**
 
-**Chưa đề nghị nghiệm thu.** Lệnh chạy toàn bộ dừng khi nạp mô-đun phân tích ngang. Khi tiếp tục chạy các tệp nạp được, có **116 đạt, 18 thất bại, 1 bỏ qua và 1 lỗi thu thập**. Chưa thể chạy quy trình đầu cuối.
+**Chưa đề nghị nghiệm thu.** Lệnh chạy toàn bộ dừng khi nạp mô-đun phân tích ngang. Khi tiếp tục chạy các tệp nạp được, có **117 đạt, 18 thất bại, 1 bỏ qua và 1 lỗi thu thập**. Chưa thể chạy quy trình đầu cuối.
 
 ## 1. Phạm vi và cách chạy lại
 
-- Đã chạy thử cục bộ trên commit [`09f4c90d2b078139a0d45e3f71dcc8e39181d1de`](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/09f4c90d2b078139a0d45e3f71dcc8e39181d1de), đã tích hợp [main `c281d63`](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/c281d6397ed9d1aa6e402f6c55f51cdc501b00ce). Commit ghi nhật ký tiếp theo chỉ thay đổi tài liệu.
+- Đã chạy thử cục bộ trên commit [`13b1dcdd07206922fb8e9973c5a8991322f0ca30`](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/13b1dcdd07206922fb8e9973c5a8991322f0ca30), đã tích hợp [main `c3dac65`](https://github.com/hoanganhtruc1501/IS61A-financial-analysis-skill/commit/c3dac65aefc176e2115c7ecd9b4e115b85d570b9). Commit ghi nhật ký tiếp theo chỉ thay đổi tài liệu.
 - Giữ nguyên 16 hàm kiểm thử của Công và cả hai workbook của Huy tại `93e4810`. Giữ nguyên đáp án, sai số và công thức. Các thay đổi của PR #8 nằm trong `tests/`.
 - `calculate_financial_ratios` nhận `target_years`. Đã bỏ hai đối số cũ `cagr_base_year` và `cagr_end_year`. Ca `test_cagr_window_with_support_year` đạt. Năm 2020 chỉ hỗ trợ YoY 2021. CAGR 2021–2025 dùng bốn khoảng, kể cả khi thiếu 2022–2023. Báo cáo R01 lấy đúng ba chỉ tiêu của 2025.
 - Với SIM_STD, kiểm tra nhãn VND rồi quy đổi kết quả vốn lưu động, nợ ròng và FCF về tỷ đồng để so với số liệu gốc. Formula63 đối chiếu trực tiếp theo đơn vị của workbook.
@@ -30,11 +30,11 @@ Lệnh đầu dừng tại `tests/test_advanced_analysis.py:45` khi nhập `hori
 |---|---:|---:|---:|---:|
 | test_formulas.py | 96 | 18 | 1 | 0 |
 | test_capm.py | 12 | 0 | 0 | 0 |
-| test_validate_data.py | 8 | 0 | 0 | 0 |
+| test_validate_data.py | 9 | 0 | 0 | 0 |
 | test_advanced_analysis.py | — | — | — | 1 |
-| **Tổng** | **116** | **18** | **1** | **1** |
+| **Tổng** | **117** | **18** | **1** | **1** |
 
-Trong 16 ca của Công, 15 đạt và ca 16 bị chặn ở bước nhập benchmark. Trong 58 ca `test_formula63_core`, 50 đạt và 8 sai mã. F50–F54 nằm trong hai ca ngang và dọc, chưa thể kiểm tra giá trị. Cả 16 ca biên E01–E16 đều đạt. Các nhóm này đã nằm trong bảng trên.
+Ca mới của PR #15 về cảnh báo mã SIM trên cả ba trang tính đã đạt. Trong 16 ca của Công, 15 đạt và ca 16 bị chặn ở bước nhập benchmark. Trong 58 ca `test_formula63_core`, 50 đạt và 8 sai mã. F50–F54 nằm trong hai ca ngang và dọc, chưa thể kiểm tra giá trị. Cả 16 ca biên E01–E16 đều đạt. Các nhóm này đã nằm trong bảng trên.
 
 | Mã | Phụ trách | Hiện tượng và bước kiểm tra lại | Số ca thất bại |
 |---|---|---|---:|
