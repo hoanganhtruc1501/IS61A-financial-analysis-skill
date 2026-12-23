@@ -60,10 +60,10 @@
 
 ### 6.1. Cài đặt thư viện Python
 
-Đảm bảo đã cài **Python 3.10+** (khớp với cú pháp kiểu dữ liệu như `str | Path` trong `scripts/validate_data.py`) và chạy từ thư mục `financial-analysis-skill/`:
+Đảm bảo đã cài **Python 3.10+** (khớp với cú pháp kiểu dữ liệu như `str | Path` trong `scripts/validate_data.py`) và chạy từ thư mục gốc repository `IS61A-financial-analysis-skill`:
 
 ```bash
-pip install pandas openpyxl
+python -m pip install -r requirements.txt
 ```
 
 ## Hướng dẫn sử dụng Validator (`scripts/validate_data.py`)
@@ -86,7 +86,7 @@ python financial-analysis-skill/scripts/validate_data.py tests/sample_data.xlsx 
 Có thể truyền tùy chọn xuất log để lưu trữ hoặc đưa vào báo cáo kiểm tra:
 
 ```bash
-python financial-analysis-skill/scripts/validate_data.py tests/sample_data.xlsx --mode data --export-log validation_log.csv
+python financial-analysis-skill/scripts/validate_data.py tests/sample_data.xlsx --mode data --log-out validation_log.csv
 ```
 *(hoặc đổi đuôi thành `.xlsx` nếu muốn xuất ra Excel)*
 
