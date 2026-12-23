@@ -183,6 +183,8 @@ def analyze_cash_flow(
                 unit=unit,
                 currency=currency,
                 has_period_issue=bool(period_issue_msg),
+                company_id=cid,
+                method=method,
             )
             trace_src = build_traceable_source(
                 src,
