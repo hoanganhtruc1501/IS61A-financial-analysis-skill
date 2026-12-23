@@ -139,5 +139,77 @@ class TestValidateData(unittest.TestCase):
             )
 
 
+
+    def test_invalid_currency_rejected_in_financials_and_transport_ops(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad_ccy.xlsx"
+            wb = _make_workbook(path)
+
+            fin_hdr = VD.EXPECTED_HEADERS["Financials"]
+            fin_row = {k: None for k in fin_hdr}
+            fin_row.update({
+                "company_id": "HAH",
+                "year": 2025,
+                "currency": " 123 ",
+                "unit": 1000000000,
+                "statement_scope": "consolidated",
+                "period_start": "2025-01-01",
+                "period_end": "2025-12-31",
+                "revenue": 1000.0,
+                "source": "BCTC",
+            })
+            wb["Financials"].append([fin_row[k] for k in fin_hdr])
+
+            ops_hdr = VD.EXPECTED_HEADERS["Transport_Operations"]
+            ops_row = {k: None for k in ops_hdr}
+            ops_row.update({
+                "company_id": "HAH",
+                "year": 2025,
+                "period_end": "2025-12-31",
+                "statement_scope": "consolidated",
+                "currency": " usd ",
+                "unit": 1000000000,
+                "segment_id": "SEG1",
+                "source": "BCTC",
+            })
+            wb["Transport_Operations"].append([ops_row[k] for k in ops_hdr])
+            wb.save(path)
+
+            res = VD.validate_workbook(path, mode="data")
+            self.assertFalse(res.is_valid)
+            err_codes = {(i.sheet, i.code) for i in res.errors}
+            self.assertIn(("Financials", "INVALID_CURRENCY_FORMAT"), err_codes)
+            ops_issues = []
+            VD._validate_currency_value(ops_issues, "Transport_Operations", "HAH_2025_SEG1", " xxx ")
+            self.assertTrue(any(i.code == "INVALID_CURRENCY_CODE" for i in ops_issues))
+
+    def test_valid_foreign_currency_warns_fx_rate_without_format_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "usd_ccy.xlsx"
+            wb = _make_workbook(path)
+            fin_hdr = VD.EXPECTED_HEADERS["Financials"]
+            row = {k: None for k in fin_hdr}
+            row.update({
+                "company_id": "HAH",
+                "industry_icb_l3": "2777",
+                "year": 2025,
+                "currency": " usd ",
+                "unit": 1000000000,
+                "statement_scope": "consolidated",
+                "period_start": "2025-01-01",
+                "period_end": "2025-12-31",
+                "revenue": 1000.0,
+                "source": "BCTC",
+            })
+            wb["Financials"].append([row[k] for k in fin_hdr])
+            wb.save(path)
+            res = VD.validate_workbook(path, mode="data")
+            self.assertTrue(res.is_valid)
+            self.assertEqual(len(res.errors), 0)
+
+            fx_issues = []
+            VD._validate_currency_value(fx_issues, "Financials", "HAH_2025", " eur ")
+            self.assertTrue(any(i.code == "FX_RATE_REQUIRED" and i.severity == "WARNING" for i in fx_issues))
+
 if __name__ == "__main__":
     unittest.main()
