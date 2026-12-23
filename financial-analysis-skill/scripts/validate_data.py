@@ -982,6 +982,8 @@ def validate_workbook(
 
         seg = "" if _is_blank(row.get("segment_id")) else str(row["segment_id"]).strip()
         row_key = f"{cid or f'row_{idx+2}'}-{yr_val or 'NA'}-{seg or 'NO_SEG'}"
+        if cid.startswith("SIM_"):
+            _add_issue(issues, "WARNING", "SIMULATED_DATA_IN_REAL_SHEET", "Transport_Operations", row_key, "company_id", "Phát hiện mã mô phỏng SIM_* trong Transport_Operations.")
 
         has_seg_data = any(not _is_blank(row.get(c)) for c in TRANSPORT_OPS_DATA_FIELDS)
         _check_level_b_fields(issues, "Transport_Operations", row_key, row, req_fields_by_sheet.get("Transport_Operations", set()), mode, row_has_data=has_seg_data)
