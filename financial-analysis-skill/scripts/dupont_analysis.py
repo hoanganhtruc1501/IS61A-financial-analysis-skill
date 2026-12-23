@@ -212,6 +212,8 @@ def analyze_dupont(
                 unit="times",
                 currency=currency,
                 has_period_issue=bool(period_issue_msg),
+                company_id=cid,
+                method="dupont_avg_balance",
             )
             ratio_rows.append(
                 make_result_row(
@@ -300,6 +302,8 @@ def analyze_dupont(
                 unit="ratio",
                 currency=currency,
                 has_period_issue=bool(period_issue_msg),
+                company_id=cid,
+                method="dupont_3f",
             ) and (recon_ok is True)
             ratio_rows.append(
                 make_result_row(
