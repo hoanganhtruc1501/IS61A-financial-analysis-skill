@@ -64,3 +64,48 @@
 
 ```bash
 pip install pandas openpyxl
+```
+
+## Hướng dẫn sử dụng Validator (`scripts/validate_data.py`)
+
+### 6.2. Chạy kiểm tra chế độ `template`
+Dùng để kiểm tra cấu trúc file mẫu rỗng (`input_template.xlsx`), đảm bảo đủ sheet, đúng tên cột và không có lỗi định dạng khung:
+
+```bash
+python financial-analysis-skill/scripts/validate_data.py financial-analysis-skill/assets/input_template.xlsx --mode template
+```
+
+### 6.3. Chạy kiểm tra chế độ `data`
+Dùng để kiểm tra file đã nhập dữ liệu thực tế (sẽ từ chối workbook rỗng hoặc chỉ có metadata):
+
+```bash
+python financial-analysis-skill/scripts/validate_data.py tests/sample_data.xlsx --mode data
+```
+
+### 6.4. Xuất nhật ký lỗi ra CSV hoặc Excel
+Có thể truyền tùy chọn xuất log để lưu trữ hoặc đưa vào báo cáo kiểm tra:
+
+```bash
+python financial-analysis-skill/scripts/validate_data.py tests/sample_data.xlsx --mode data --export-log validation_log.csv
+```
+*(hoặc đổi đuôi thành `.xlsx` nếu muốn xuất ra Excel)*
+
+### 6.5. Cách đọc `ERROR` và `WARNING`
+* **`ERROR` (Lỗi nghiêm trọng):** Dữ liệu vi phạm điều kiện bắt buộc (ví dụ: thiếu trường khóa chính `company_id`/`year`, trùng khóa, mã tiền tệ sai định dạng ISO 4217 như `123`, mã tiền tệ không hợp lệ, workbook rỗng ở chế độ `data`). Khi có `ERROR`, `is_valid = False` và **phải sửa** trước khi phân tích.
+* **`WARNING` (Cảnh báo):** Dữ liệu vẫn đọc được nhưng cần lưu ý kiểm chứng (ví dụ: phát hiện mã mô phỏng `SIM_*` trong `Financials`, `Market_Monthly` hoặc `Transport_Operations` → `SIMULATED_DATA_IN_REAL_SHEET`; ngoại tệ hợp lệ cần tỷ giá → `FX_RATE_REQUIRED`; kỳ báo cáo không đủ 12 tháng gắn `non_comparable`; thiếu `industry_icb_l3`).
+
+### 6.6. Chạy bộ kiểm thử tự động
+Từ thư mục gốc của repo (`IS61A-financial-analysis-skill`), chạy:
+
+```bash
+python -m unittest tests.test_validate_data -v
+```
+
+Tất cả các test case (9/9) phải đạt `OK`.
+
+### 6.7. Điều kiện nghiệm thu phần Assets
+* `assets/input_template.xlsx` vượt qua kiểm tra `--mode template` không có `ERROR`.
+* Đã có quy tắc Conditional Formatting cảnh báo `SIM_*` trên cả 3 sheet: `Financials`, `Market_Monthly`, `Transport_Operations`.
+* `scripts/validate_data.py` kiểm tra định dạng tiền tệ ISO 4217 và cảnh báo `SIM_*` thống nhất trên cả 3 sheet liên quan.
+* Bộ unit test `tests/test_validate_data.py` chạy đạt `OK` toàn bộ (9/9).
+* `assets/README.md` đầy đủ hướng dẫn cài đặt, chạy validator, đọc log và kiểm thử.
