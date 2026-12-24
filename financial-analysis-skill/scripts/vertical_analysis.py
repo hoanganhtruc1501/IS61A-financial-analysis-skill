@@ -1,5 +1,5 @@
 
-work/advanced-analysis
+"""
 Triển khai đúng đặc tả tại:
 - references/vertical_analysis.md
 - references/financial_formulas.md (Mục B.10)

@@ -546,8 +546,8 @@ class TestCAPMAnalysis(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_path = res_60.export_to_excel(Path(tmpdir) / "capm_out.xlsx")
             self.assertTrue(out_path.exists())
-            xls = pd.ExcelFile(out_path)
-            self.assertEqual(len(xls.sheet_names), 9)
+            with pd.ExcelFile(out_path) as xls:
+                self.assertEqual(len(xls.sheet_names), 9)
 
 
 if __name__ == "__main__":

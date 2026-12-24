@@ -121,14 +121,8 @@ def analyze_dupont(
     if ratios_df is None:
         ratios_df = calculate_financial_ratios(
             fin_df,
-            validation_issues=(
-                validation_issues
-                if validation_issues is not None
-                else (
-                    validation_result.issues
-                    if (validation_result is not None and hasattr(validation_result, "issues"))
-                    else None
-                )
+            validation_issues=validation_issues if validation_issues is not None else (
+                validation_result.issues if (validation_result is not None and hasattr(validation_result, "issues")) else None
             ),
             apply_unit_multiplier=False,
             target_years=target_years,
