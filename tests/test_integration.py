@@ -5,6 +5,7 @@ import re
 
 import pandas as pd
 import pytest
+from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
@@ -15,7 +16,7 @@ if str(SCRIPTS) not in sys.path:
 from run_analysis import run_pipeline
 from generate_report import generate_report
 from financial_ratios import calculate_financial_ratios
-from validate_data import ValidationIssue
+from validate_data import ValidationIssue, validate_workbook
 
 
 @pytest.fixture(scope="module")
@@ -114,3 +115,35 @@ def test_dictionary_and_excel_headers():
             assert dictionary.data_type.notna().all()
             for sheet, group in dictionary.groupby("sheet"):
                 assert set(group.field) == set(headers[sheet]), sheet
+
+
+@pytest.mark.parametrize("field,raw,metric,status", [
+    ("cash", "not-a-number", "cash_ratio", "invalid_input"),
+    ("assets_end", None, "ROA", "missing_input"),
+    ("revenue", 0, "ROS", "zero_denominator"),
+])
+def test_excel_input_boundary(tmp_path, field, raw, metric, status):
+    """Exercise parsing and propagation rather than injecting a prebuilt error."""
+    book = load_workbook(TESTS / "sample_data.xlsx")
+    path = tmp_path / "boundary.xlsx"
+    try:
+        sheet = book["Financials"]
+        headers = list(next(sheet.values))
+        pos = next(i for i, row in enumerate(sheet.values, 1)
+                   if row[0] == "SIM_B" and row[2] == 2025)
+        sheet.cell(pos, headers.index(field) + 1).value = raw
+        book.save(path)
+    finally:
+        book.close()
+    original = path.read_bytes()
+    checked = validate_workbook(path)
+    assert path.read_bytes() == original
+    if field == "cash":
+        assert any(i.code == "INVALID_NUMERIC_INPUT" and i.field == field
+                   and i.row_key == "SIM_B-2025" for i in checked.warnings)
+    ratios = calculate_financial_ratios(checked.sheets["Financials"], validation_result=checked)
+    target = ratios.loc[(ratios.company_id == "SIM_B") & (ratios.year == 2025)].set_index(
+        "metric", verify_integrity=True)
+    assert target.at[metric, "status"] == status
+    assert pd.isna(target.at[metric, "value"]) and target.at[metric, "warning"]
+    assert target.at["ROE", "value"] == pytest.approx(0.20)
