@@ -1,6 +1,6 @@
 # Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
 
-> **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn 2021–2025, có năm 2020 và mốc `2020-12` hỗ trợ). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
+> **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn `{{analysis_period}}`, năm hỗ trợ tài chính `{{support_year}}`, mốc giá CAPM `{{capm_anchor_month}}`). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
 
 ---
 
@@ -9,12 +9,12 @@
 - **Doanh nghiệp mục tiêu (`company_id`):** `{{company_id}}` — `{{company_name}}`
 - **Nhóm ngành (ICB L3):** `{{industry_icb_l3}}` (mã gốc: `{{industry_icb_l3_raw}}`, phiên bản: `{{icb_version}}`, nguồn: `{{classification_source}}`; nếu chưa xác minh thì ghi `N/A` và gắn cảnh báo mẫu cố định)
 - **Mẫu so sánh của nhóm (`peer_set_id`):** `{{peer_set_id}}` (mặc định `GROUP_5_LOGISTICS`: `GMD`, `VSC`, `TMS`, `PVT`, `HAH`; quy ước bao gồm mục tiêu: `{{peer_inclusion_policy}}`, `peer_count = {{peer_count}}`)
-- **Giai đoạn phân tích:** `2021–2025` (năm `2020` và mốc giá `2020-12` chỉ dùng làm cơ sở số dư đầu kỳ / YoY / lợi suất đầu kỳ)
+- **Giai đoạn phân tích:** `{{analysis_period}}` (năm hỗ trợ tài chính: `{{support_year}}`; kỳ ước lượng CAPM riêng: `{{capm_start_month}}` – `{{capm_end_month}}`, mốc giá `{{capm_anchor_month}}`)
 - **Phạm vi BCTC & kiểm toán:** `{{statement_scope}}` (`consolidated` / `separate`), kiểm toán: `{{audited}}`, ý kiến kiểm toán: `{{audit_opinion}}`, trình bày lại: `{{restated}}`
 - **Tiền tệ & đơn vị lưu chuẩn:** `{{currency}}` (lưu máy `money` theo quy ước đã chốt, hiển thị báo cáo theo `{{display_unit}}`, ví dụ `triệu VND` hoặc `tỷ VND`)
 - **Nguồn tham chiếu / commit / ngày lập:** `{{run_timestamp}}` | `{{source_commit_sha}}` | `{{validator_status}}`
 
-| Chỉ tiêu tóm tắt (2025) | Giá trị | Đơn vị hiển thị | So với kỳ trước | Benchmark (`peer_count={{peer_count}}`) | `status` | `warning` |
+| Chỉ tiêu tóm tắt ({{latest_year}}) | Giá trị | Đơn vị hiển thị | So với kỳ trước | Benchmark (`peer_count={{peer_count}}`) | `status` | `warning` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | Doanh thu thuần (`revenue`) | `{{revenue_2025}}` | `{{display_unit}}` | `{{revenue_growth_2025}}` | `{{benchmark_revenue_2025}}` | `{{status_revenue}}` | `{{warning_revenue}}` |
 | LNST toàn DN (`net_income`) | `{{net_income_2025}}` | `{{display_unit}}` | `{{net_income_growth_2025}}` | `{{benchmark_net_income_2025}}` | `{{status_ni}}` | `{{warning_ni}}` |
@@ -33,7 +33,7 @@
 | Hạng mục kiểm tra | Trạng thái | Chi tiết / Chênh lệch (`{{tie_out_diff}}`) | Xử lý / Ghi chú |
 | :--- | :---: | :--- | :--- |
 | Sheet & header (9 sheet, 74 cột `Financials`, 63 `Formula_Index`) | `{{check_headers_status}}` | `{{check_headers_detail}}` | `{{check_headers_action}}` |
-| Khóa trùng & kỳ (`2020–2025`, `2020-12`) | `{{check_keys_status}}` | `{{check_keys_detail}}` | `{{check_keys_action}}` |
+| Khóa trùng & kỳ (`{{data_span}}`, mốc CAPM `{{capm_anchor_month}}`) | `{{check_keys_status}}` | `{{check_keys_detail}}` | `{{check_keys_action}}` |
 | Phạm vi BCTC (`consolidated`/`separate`) & tiền tệ | `{{check_scope_fx_status}}` | `{{check_scope_fx_detail}}` | `{{check_scope_fx_action}}` |
 | Đối chiếu BCĐKT (`assets_end = liab + equity_end`) | `{{check_bs_tieout_status}}` | `{{check_bs_tieout_diff}}` | `{{check_bs_tieout_action}}` |
 | Đối chiếu LCTT (`NCF = CFO+CFI+CFF`, `cash_end`) | `{{check_cf_tieout_status}}` | `{{check_cf_tieout_diff}}` | `{{check_cf_tieout_action}}` |
@@ -41,7 +41,7 @@
 
 ---
 
-## 3. Hệ thống chỉ tiêu tài chính (2021–2025)
+## 3. Hệ thống chỉ tiêu tài chính ({{analysis_period}})
 
 > Quy ước: không cộng hoặc lấy trung bình cộng giản đơn các tỷ lệ biên/vòng quay/số ngày theo kỳ ngắn hơn; biến thể `*_CREDIT` tách riêng với proxy `revenue`/`cogs`.
 
@@ -59,9 +59,9 @@
 
 ---
 
-## 4. Phân tích chiều ngang và chiều dọc (2021–2025)
+## 4. Phân tích chiều ngang và chiều dọc ({{analysis_period}})
 
-- **Chiều ngang (năm gốc `2021 = 100` điểm):** `trend_index_revenue` = `{{trend_rev_2025}}`, `trend_index_assets_end` = `{{trend_assets_2025}}`, `trend_index_operating_cash_flow` = `{{trend_ocf_2025}}`. Không nối giả qua năm thiếu dữ liệu; khi kỳ trước âm/0 thì `horizontal_growth` = `N/A` (vẫn nêu chênh lệch tuyệt đối nếu đủ điều kiện).
+- **Chiều ngang (năm gốc `{{base_year}} = 100` điểm):** `trend_index_revenue` = `{{trend_rev_2025}}`, `trend_index_assets_end` = `{{trend_assets_2025}}`, `trend_index_operating_cash_flow` = `{{trend_ocf_2025}}`. Không nối giả qua năm thiếu dữ liệu; khi kỳ trước âm/0 thì `horizontal_growth` = `N/A` (vẫn nêu chênh lệch tuyệt đối nếu đủ điều kiện).
 - **Chiều dọc (common-size):** Tỷ trọng KQKD theo `revenue` (`vertical_is_cogs`: `{{vis_cogs_2025}}`, `vertical_is_net_income`: `{{vis_ni_2025}}`); tỷ trọng BCĐKT theo `assets_end` (`vertical_bs_net_ppe_end`: `{{vbs_ppe_2025}}`, `vertical_bs_total_liabilities`: `{{vbs_liab_2025}}`, `vertical_bs_equity_end`: `{{vbs_eq_2025}}`). Không cộng trùng tỷ trọng lồng nhau.
 - **Ghi chú diễn giải:** `{{horizontal_vertical_narrative}}` (trạng thái: `{{hv_status}}`, cảnh báo: `{{hv_warning}}`).
 
@@ -87,7 +87,7 @@
 - **Nhãn bắt buộc:** Khi chỉ dùng mẫu 5 doanh nghiệp (`GMD`, `VSC`, `TMS`, `PVT`, `HAH`), gọi là **trung vị mẫu so sánh** (`peer_set_id = {{peer_set_id}}`), không gọi là trung vị toàn ngành.
 - **Quy ước tính:** `MEDIAN` / `QUARTILE.INC` (Excel) tương đương `median()` / `quantile(interpolation="linear")` (Pandas) trên số chưa làm tròn; nếu `peer_count = 0` thì giữ `value` hợp lệ, để trống `industry_median`/`industry_q1`/`industry_q3`/`gap` và ghi `warning`.
 
-| Chỉ tiêu | `value` (2025) | `industry_q1` | `industry_median` | `industry_q3` | `gap` (`value - median`) | `peer_count` | Vùng phân vị / Ghi chú |
+| Chỉ tiêu | `value` ({{latest_year}}) | `industry_q1` | `industry_median` | `industry_q3` | `gap` (`value - median`) | `peer_count` | Vùng phân vị / Ghi chú |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | `ROS` | `{{ros_25}}` | `{{q1_ros_25}}` | `{{med_ros_25}}` | `{{q3_ros_25}}` | `{{gap_ros_25}}` | `{{n_ros_25}}` | `{{pos_ros_25}}` |
 | `ROE` | `{{roe_25}}` | `{{q1_roe_25}}` | `{{med_roe_25}}` | `{{q3_roe_25}}` | `{{gap_roe_25}}` | `{{n_roe_25}}` | `{{pos_roe_25}}` |
@@ -101,7 +101,7 @@
 
 ## 7. Mô hình hồi quy và CAPM (bảng riêng ngoài `Ratio_Results`)
 
-- **Kỳ dữ liệu tháng (`Market_Monthly`):** `{{capm_start_month}}` – `{{capm_end_month}}` (mốc giá `2020-12` chỉ dùng tính lợi suất `2021-01`; `n_obs = {{capm_n_obs}}`, tối thiểu `36`, khuyến nghị `60`).
+- **Kỳ dữ liệu tháng (`Market_Monthly`):** `{{capm_start_month}}` – `{{capm_end_month}}` (mốc giá `{{capm_anchor_month}}` chỉ dùng làm giá tham chiếu đầu kỳ ước lượng CAPM; tách biệt với giai đoạn BCTC `{{analysis_period}}`; `n_obs = {{capm_n_obs}}`, tối thiểu `36`, khuyến nghị `60`).
 - **Chỉ số tham chiếu & Rf:** `{{market_index_id}}` | `Rf_annual` = `{{rf_annual}}` | Quy đổi tháng: `{{rf_monthly_method}}` | Covariance: `{{capm_covariance_type}}` (`OLS` / `HC3` / `HAC`).
 - **Ước lượng chi phí vốn chủ sở hữu:** `Ke = Rf_annual + beta * ERP_annual` = `{{cost_of_equity}}` (giả định `ERP_annual`: `{{erp_annual}}`, ngày định giá: `{{valuation_date}}`, `status`: `{{capm_status}}`).
 
@@ -155,7 +155,7 @@
 
 ---
 
-## 9. Đề xuất giải pháp và lộ trình (2026–2030)
+## 9. Đề xuất giải pháp và lộ trình ({{roadmap_period}})
 
 > Mọi đề xuất dưới đây là tham mưu phân tích có điều kiện, không phải cam kết doanh nghiệp hay khuyến nghị đầu tư cá nhân; cần cân bằng ESG, cổ đông và khả năng trả nợ.
 
