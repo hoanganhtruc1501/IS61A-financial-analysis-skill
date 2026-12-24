@@ -39,6 +39,8 @@ IS61A-financial-analysis-skill/
     ├── test_validate_data.py           # Kiểm thử validator
     ├── test_formulas.py                # Kiểm thử công thức & 58 chỉ tiêu
     ├── test_advanced_analysis.py       # Kiểm thử ngang/dọc/benchmark/CAPM
+    ├── test_capm.py                    # CAPM với dữ liệu mô phỏng độc lập
+    ├── test_integration.py             # Đối chiếu 63 mã sau khi xuất Excel
     └── test_integration_pipeline.py    # Kiểm thử tích hợp đầu-cuối
 ```
 
@@ -72,11 +74,13 @@ python financial-analysis-skill/scripts/run_analysis.py <input.xlsx> --output-di
 ```
 *Lưu ý chế độ dữ liệu:* `--data-mode auto` (mặc định) tự nhận diện dữ liệu mô phỏng kể cả khi dùng mã cổ phiếu thật; `--data-mode real` sẽ từ chối và dừng với mã thoát `1` nếu phát hiện dấu hiệu mô phỏng/giả lập (`failed_simulated_in_real_mode`); dùng `--data-mode simulated` khi chạy workbook kiểm thử/demo.
 
-Chạy thử với workbook kiểm thử chuẩn 9 sheet (ví dụ tạo từ `tests/test_integration_pipeline.py`):
+Chạy bộ dữ liệu mô phỏng có 9 sheet và 74 cột trong `Financials`. Chọn SIM_B để đối chiếu cả 63 mã năm 2025 với `tests/expected_results.xlsx`.
+
 ```bash
-python financial-analysis-skill/scripts/run_analysis.py <sample_9sheet.xlsx> --output-dir outputs/sample_run --target-company TMS --rf-annual 0.04 --erp-annual 0.07 --valuation-date 2025-12-31
+python financial-analysis-skill/scripts/run_analysis.py tests/sample_data.xlsx --output-dir outputs/acceptance --target-company SIM_B --peers SIM_A,SIM_B --data-mode simulated
 ```
-*(Lưu ý: `tests/sample_data.xlsx` chỉ là file tối giản 1 sheet 13 cột phục vụ unit test công thức gốc, không phải workbook chuẩn 9 sheet / 74 cột.)*
+
+Xem [ma trận kiểm thử](tests/test_cases.md), [báo cáo](tests/test_report.md) và [nhật ký](tests/test_log.txt). Dữ liệu mô phỏng chỉ phục vụ kiểm thử.
 
 Đầu ra trong `--output-dir`:
 - `analysis_results.xlsx`: 9 sheet chuẩn + sheet tổng hợp (`Cash_Flow_Summary`, `DuPont_Summary`, `DuPont_Decomposition`, `Vertical_Composition`, `Validation_Log`, `Run_Metadata`) + các sheet `CAPM_*` (nếu có dữ liệu thị trường).
@@ -87,6 +91,7 @@ python financial-analysis-skill/scripts/run_analysis.py <sample_9sheet.xlsx> --o
 ### 3. Chạy kiểm thử tự động
 ```bash
 python -m compileall financial-analysis-skill/scripts
+python -m pytest tests/ --collect-only -q
 python -m pytest tests/ -v
 python tests/test_formulas.py
 python -m unittest tests.test_validate_data -v

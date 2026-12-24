@@ -366,13 +366,18 @@ class TestIntegrationPipeline(unittest.TestCase):
             expected_ros_str = f"{float(ros_row['value']) * 100:,.2f}%"
             self.assertIn(expected_ros_str, report_text)
 
-            # 8. Determinism across re-runs (normalize output dir path in validation_log_path line)
+            # 8. Windows may resolve a short TEMP alias into a long path.
+            # Check both real log destinations before normalizing only those paths.
+            for result, folder in ((res1, "run1"), (res2, "run2")):
+                log = result["validation_log_path"]
+                self.assertTrue(log.samefile(tmp_dir / folder / "validation_log.csv"))
+                self.assertIn(str(log), result["report_path"].read_text(encoding="utf-8"))
             pd.testing.assert_frame_equal(
                 res1["ratio_results"].reset_index(drop=True),
                 res2["ratio_results"].reset_index(drop=True),
             )
-            r1_txt = res1["report_path"].read_text(encoding="utf-8").replace(str(tmp_dir / "run1"), "<OUT>")
-            r2_txt = res2["report_path"].read_text(encoding="utf-8").replace(str(tmp_dir / "run2"), "<OUT>")
+            r1_txt = res1["report_path"].read_text(encoding="utf-8").replace(str(res1["validation_log_path"]), "<OUT>/validation_log.csv")
+            r2_txt = res2["report_path"].read_text(encoding="utf-8").replace(str(res2["validation_log_path"]), "<OUT>/validation_log.csv")
             self.assertEqual(r1_txt, r2_txt)
 
     def test_conditional_missing_data_graceful_na(self) -> None:

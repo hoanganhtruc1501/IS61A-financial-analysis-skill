@@ -1637,7 +1637,7 @@ def test_validate_data_integration_selective_blocking():
 
 
 def test_market_ratios_conditions_and_pb_fx_conversion():
-    """Lỗi 4: Kiểm tra price_date, shares_date và quy đổi VCSH ngoại tệ sang VND khi tính P/B."""
+    """Lỗi 4: Kiểm tra đối chiếu ngày chốt cổ phiếu và quy đổi VCSH ngoại tệ sang VND khi tính P/B."""
     df = pd.DataFrame([
         {
             "company_id": "MKT_USD_NOFX",
@@ -1679,12 +1679,17 @@ def test_market_ratios_conditions_and_pb_fx_conversion():
             "unit": 1,
             "equity_parent_end": 100_000_000_000.0,
             "price_date": "2025-12-31",
-            "shares_date": "2025-06-30",         # lệch > 31 ngày so với price_date
             "stock_price": 20_000.0,
             "shares_outstanding": 10_000_000,
         },
     ])
-    ratios = calculate_financial_ratios(df)
+    # Manual review of the share register. No extra Financials columns.
+    mismatch = ValidationIssue(
+        severity="WARNING", code="SHARES_REFERENCE_MISMATCH", sheet="Financials",
+        row_key="MKT_BAD_DATE-2025", field="shares_outstanding", non_comparable=True,
+        message="Cổ phiếu chốt 30/06/2025, giá ngày 31/12/2025", affected_metrics="market_cap,PB",
+    )
+    ratios = calculate_financial_ratios(df, validation_issues=[mismatch])
 
     # USD thiếu tỷ giá -> PB phải là not_comparable
     assert _get_sim_metric(ratios, "PB", company_id="MKT_USD_NOFX")["status"] == STATUS_NOT_COMPARABLE
@@ -1692,7 +1697,7 @@ def test_market_ratios_conditions_and_pb_fx_conversion():
     pb_ok = _get_sim_metric(ratios, "PB", company_id="MKT_USD_FX")
     assert pb_ok["status"] == STATUS_OK
     assert pb_ok["value"] == pytest.approx(2.0)
-    # Ngày giá và ngày chốt cổ phiếu lệch > 31 ngày -> not_comparable
+    # Ngày giá và ngày chốt cổ phiếu khác nhau -> not_comparable
     assert _get_sim_metric(ratios, "market_cap", company_id="MKT_BAD_DATE")["status"] == STATUS_NOT_COMPARABLE
     assert _get_sim_metric(ratios, "PB", company_id="MKT_BAD_DATE")["status"] == STATUS_NOT_COMPARABLE
 
@@ -1725,15 +1730,27 @@ def test_transport_all_and_total_segment_no_suffix(standard_financials_df):
             "fleet_capacity_dwt": 250_000.0,
         },
     ])
-    ratios = calculate_financial_ratios(standard_financials_df, transport_df=to_df, target_years=[2025])
+    # ALL and TOTAL denote the same key. Together they must be blocked.
+    collision = calculate_financial_ratios(standard_financials_df, transport_df=to_df, target_years=[2025])
+    assert not collision.duplicated(["company_id", "year", "metric"]).any()
+    for metric in ("port_utilization", "fleet_dwt_per_vessel", "segment_margin"):
+        blocked = _get_sim_metric(collision, metric)
+        assert blocked.status == STATUS_INVALID_INPUT and pd.isna(blocked.value)
+        assert "benchmark_eligible=false" in blocked.source
 
-    assert "port_utilization" in set(ratios["metric"])
-    assert "segment_margin" in set(ratios["metric"])
-    assert "fleet_dwt_per_vessel" in set(ratios["metric"])
-    assert "port_utilization__ALL" not in set(ratios["metric"])
-    assert "fleet_dwt_per_vessel__TOTAL" not in set(ratios["metric"])
-    assert _get_sim_metric(ratios, "port_utilization")["value"] == pytest.approx(0.75)
-    assert _get_sim_metric(ratios, "fleet_dwt_per_vessel")["value"] == pytest.approx(50_000.0)
+    # Check both valid spellings independently, with the same original inputs.
+    port, fleet = [
+        calculate_financial_ratios(standard_financials_df, transport_df=to_df.iloc[[i]], target_years=[2025])
+        for i in range(2)
+    ]
+    assert _get_sim_metric(port, "port_utilization").value == pytest.approx(0.75)
+    assert _get_sim_metric(port, "segment_margin").value == pytest.approx(0.20)
+    assert _get_sim_metric(fleet, "fleet_dwt_per_vessel").value == pytest.approx(50_000.0)
+    for ratios in (port, fleet):
+        assert not ratios.metric.str.endswith(("__ALL", "__TOTAL")).any()
+    assert "port_utilization" in set(port["metric"])
+    assert "segment_margin" in set(port["metric"])
+    assert "fleet_dwt_per_vessel" in set(fleet["metric"])
 
 
 def test_cash_flow_capex_negative_fcf_foreign_and_missing_fx():
@@ -1888,18 +1905,27 @@ def test_edge_zero_negative_equity_scope_and_proxy_credit():
             "unit": 1,
             "revenue": 1000.0,
             "cogs": 600.0,
-            "inventory_applicable": False,
         },
     ])
-    combined, _, _ = _run_all_modules(df)
+    # TC_WC_03 requires confirmation; blanks alone mean missing_input.
+    confirmed = ValidationIssue(
+        severity="WARNING", code="NO_INVENTORY_CONFIRMED", sheet="Financials",
+        row_key="NO_INV-2025", field="inventory_begin",
+        message="Đã đối chiếu thuyết minh, không phát sinh tồn kho",
+        affected_metrics="inventory_turnover,DIO,CCC,CCC_CREDIT",
+    )
+    combined, _, _ = _run_all_modules(df, validation_issues=[confirmed])
 
     assert _get_sim_metric(combined, "ROA", company_id="NEG_EQ")["value"] == pytest.approx(-0.04)
     for m in ("ROE", "EM", "ROE_DUPONT", "net_debt_to_ebitda", "PE"):
         assert _get_sim_metric(combined, m, company_id="NEG_EQ")["status"] == STATUS_INVALID_DENOM
     for m in ("ROE", "EM", "ROE_DUPONT"):
         assert _get_sim_metric(combined, m, company_id="FLIP_EQ")["status"] == STATUS_NOT_COMPARABLE
-    for m in ("inventory_turnover", "DIO", "CCC"):
-        assert _get_sim_metric(combined, m, company_id="NO_INV")["status"] == STATUS_NOT_APPLICABLE
+    unverified = calculate_financial_ratios(df)
+    for m in ("inventory_turnover", "DIO", "CCC", "CCC_CREDIT"):
+        result = _get_sim_metric(combined, m, company_id="NO_INV")
+        assert result.status == STATUS_NOT_APPLICABLE and pd.isna(result.value) and result.warning
+        assert _get_sim_metric(unverified, m, company_id="NO_INV").status == STATUS_MISSING
 
 
 # Kiểm thử độc lập theo Formula_Index. Không dùng kết quả script làm đáp án.
@@ -1916,7 +1942,7 @@ def _sheet(path, name):
 def _module(name):
     path = APP / "scripts" / (name + ".py")
     if not path.exists() or not path.read_bytes().strip():
-        pytest.skip(f"Chưa có mã trong scripts/{name}.py")
+        pytest.fail(f"Chưa có mã trong scripts/{name}.py")
     # Module có nội dung nhưng lỗi cú pháp hoặc sai đường dẫn phải gây lỗi thật.
     module = import_module(name)
     assert Path(module.__file__).resolve() == path
@@ -2159,11 +2185,9 @@ def test_benchmark_isolation():
 
 
 def test_integration_entrypoint():
-    """Check packaging only. Full CLI execution needs the group leader's interface."""
+    """Verify the CLI and programmatic entry points."""
     module = _module("run_analysis")
-    assert any(callable(getattr(module, name, None)) for name in ("run_analysis", "main")), (
-        "Đối chiếu lại điểm vào với SKILL.md và bổ sung ca chạy đầu cuối."
-    )
+    assert callable(module.main) and callable(module.run_pipeline)
 
 
 def test_validated_cash_flow(checked):
