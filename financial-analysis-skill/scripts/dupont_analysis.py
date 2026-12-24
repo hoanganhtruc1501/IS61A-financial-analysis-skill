@@ -1,30 +1,42 @@
 """
-financial-analysis-skill/scripts/cash_flow_analysis.py
+financial-analysis-skill/scripts/dupont_analysis.py
 
-Tính 5 mã chỉ tiêu Nhóm 6 (ocf_margin, ocf_to_net_income, ocf_to_debt, FCF,
-capex_to_revenue) + đối chiếu CFO/CFI/CFF và biến động số dư tiền.
-Đồng bộ giai đoạn mặc định 2021–2025 và metadata truy vết benchmark (15 cột).
+Phân tích DuPont 3 yếu tố (Nhóm 8 — 2 chỉ tiêu chuẩn trong Formula_Index):
+- EM = avg_assets / avg_equity (times)
+- ROE_DUPONT = ROS * ATO * EM (ratio)
+
+Đồng bộ hoàn toàn với financial_ratios.py:
+- Schema đầu ra 15 cột Ratio_Results.
+- 7 trạng thái chuẩn (ok, missing_input, zero_denominator, invalid_denominator,
+  invalid_input, not_comparable, not_applicable).
+- Kiểm tra chéo ROE_DUPONT với ROE trực tiếp (net_income / avg_equity).
+- Xử lý ngoại lệ VCSH âm, VCSH = 0, VCSH đổi dấu đầu kỳ/cuối kỳ, doanh thu âm,
+  kỳ báo cáo không chuẩn 12 tháng và tích hợp cảnh báo từ validate_data.py.
+- Chuẩn hóa metadata cột `source` phục vụ lọc benchmark:
+  source=<nguồn> | scope=<phạm_vi> | method=<phương_pháp> | proxy=none | benchmark_eligible=<true|false>
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
 import pandas as pd
 
 try:
-    from scripts.financial_ratios import (
+    from .financial_ratios import (
         ANNUAL_FLOW_METRICS,
         FINANCIAL_MONETARY_COLUMNS,
         RATIO_RESULTS_COLUMNS,
+        STATUS_INVALID_DENOM,
         STATUS_INVALID_INPUT,
         STATUS_MISSING,
+        STATUS_NOT_APPLICABLE,
         STATUS_NOT_COMPARABLE,
         STATUS_OK,
+        STATUS_ZERO_DENOM,
         build_traceable_source,
+        compute_average,
         extract_validation_inputs,
-        get_row_money_scale_to_vnd,
         is_benchmark_eligible,
         is_blank,
         join_warnings,
@@ -32,22 +44,24 @@ try:
         normalize_monetary_units,
         parse_numeric_strict,
         read_field,
-        resolve_fx_rate_to_vnd,
         resolve_target_years,
         safe_divide,
     )
 except ImportError:
-    from financial_ratios import (  # type: ignore[no-redef]
+    from financial_ratios import (
         ANNUAL_FLOW_METRICS,
         FINANCIAL_MONETARY_COLUMNS,
         RATIO_RESULTS_COLUMNS,
+        STATUS_INVALID_DENOM,
         STATUS_INVALID_INPUT,
         STATUS_MISSING,
+        STATUS_NOT_APPLICABLE,
         STATUS_NOT_COMPARABLE,
         STATUS_OK,
+        STATUS_ZERO_DENOM,
         build_traceable_source,
+        compute_average,
         extract_validation_inputs,
-        get_row_money_scale_to_vnd,
         is_benchmark_eligible,
         is_blank,
         join_warnings,
@@ -55,44 +69,71 @@ except ImportError:
         normalize_monetary_units,
         parse_numeric_strict,
         read_field,
-        resolve_fx_rate_to_vnd,
         resolve_target_years,
         safe_divide,
     )
 
 
-def analyze_cash_flow(
+DUPONT_METRICS: Tuple[str, ...] = ("EM", "ROE_DUPONT")
+
+
+def _first_component_error(
+    items: Sequence[Tuple[str, str, Optional[str]]],
+) -> Tuple[str, Optional[str]]:
+    """Chọn trạng thái lỗi theo thứ tự ưu tiên chuẩn khi ghép 3 thành phần DuPont."""
+    priority = (
+        STATUS_INVALID_INPUT,
+        STATUS_NOT_COMPARABLE,
+        STATUS_INVALID_DENOM,
+        STATUS_ZERO_DENOM,
+        STATUS_MISSING,
+        STATUS_NOT_APPLICABLE,
+    )
+    for target_st in priority:
+        hits = [(name, w) for name, st, w in items if st == target_st]
+        if hits:
+            msg = join_warnings(
+                *(f"{name}: {w}" if w else f"{name} ({target_st})" for name, w in hits)
+            )
+            return target_st, msg
+    return STATUS_MISSING, None
+
+
+def analyze_dupont(
     financials_df: Optional[pd.DataFrame] = None,
     *,
     validation_result: Optional[Any] = None,
     validation_issues: Optional[Any] = None,
     apply_unit_multiplier: bool = False,
-    money_unit_to_vnd: float = 1.0,
     target_years: Optional[Sequence[int]] = None,
     include_all_years: bool = False,
-    fx_rates_to_vnd: Optional[Dict[Any, float]] = None,
-    recon_rel_tol: float = 1e-4,
-    recon_abs_tol: float = 1e-6,
-) -> Dict[str, pd.DataFrame]:
+    reconcile_tol: float = 1e-6,
+) -> pd.DataFrame:
+    """
+    Tính 2 chỉ tiêu DuPont (EM, ROE_DUPONT) theo mô hình 3 yếu tố:
+        ROS = net_income / revenue
+        ATO = revenue / avg_assets
+        EM = avg_assets / avg_equity
+        ROE_DUPONT = ROS * ATO * EM
+
+    Đồng thời kiểm tra chéo ROE_DUPONT với ROE trực tiếp = net_income / avg_equity
+    và xuất DataFrame đúng chuẩn 15 cột `RATIO_RESULTS_COLUMNS`.
+    """
     fin_df, _, vctx = extract_validation_inputs(
         financials_df, None, validation_result, validation_issues
     )
-
     if fin_df.empty:
-        return {
-            "ratios": pd.DataFrame(columns=RATIO_RESULTS_COLUMNS),
-            "summary": pd.DataFrame(),
-        }
+        return pd.DataFrame(columns=RATIO_RESULTS_COLUMNS)
 
-    fin_df, unit_errs = normalize_monetary_units(
+    fin_df, _ = normalize_monetary_units(
         fin_df, FINANCIAL_MONETARY_COLUMNS, apply_unit_multiplier=apply_unit_multiplier
     )
 
     target_year_set = resolve_target_years(target_years, include_all_years=include_all_years)
     ratio_rows: List[Dict[str, Any]] = []
-    summary_rows: List[Dict[str, Any]] = []
-    seen_keys = set()
 
+    # Lập chỉ mục theo (company_id, year) và chặn khóa trùng lặp
+    company_year_rows: Dict[str, Dict[int, pd.Series]] = {}
     for idx, row in fin_df.iterrows():
         cid_raw = row.get("company_id")
         yr_raw = row.get("year")
@@ -101,299 +142,193 @@ def analyze_cash_flow(
         yr_f, yr_err = parse_numeric_strict(yr_raw)
         if yr_err is not None or yr_f is None or not float(yr_f).is_integer():
             raise ValueError(f"Dòng {idx} có year không hợp lệ: {yr_raw!r}")
-
         cid = str(cid_raw).strip().upper()
         year = int(yr_f)
-        if (cid, year) in seen_keys:
+        if year in company_year_rows.setdefault(cid, {}):
             raise ValueError(f"Trùng khóa (company_id, year) trong Financials: ({cid}, {year})")
-        seen_keys.add((cid, year))
+        company_year_rows[cid][year] = row
 
-        if target_year_set is not None and year not in target_year_set:
-            continue
+    for cid, year_map in company_year_rows.items():
+        for year in sorted(year_map.keys()):
+            if target_year_set is not None and year not in target_year_set:
+                continue
 
-        row_key = f"{cid}-{year}"
-        icb = row.get("industry_icb_l3")
-        src = row.get("source")
-        scope = "" if is_blank(row.get("statement_scope")) else str(row.get("statement_scope")).strip().lower()
-        currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
-        period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row, year=year)
-        row_codes = vctx.get_row_issue_codes("Financials", row_key, cid)
+            row = year_map[year]
+            row_key = f"{cid}-{year}"
+            icb = row.get("industry_icb_l3")
+            src = row.get("source")
+            scope = "" if is_blank(row.get("statement_scope")) else str(row.get("statement_scope")).strip().lower()
+            currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
+            period_issue_msg = vctx.has_non_annual_period_issue("Financials", row_key, row, year=year)
 
-        unit_block_status = unit_errs.get(idx)
-        if unit_block_status is None:
-            if "INVALID_UNIT" in row_codes:
-                unit_block_status = STATUS_INVALID_INPUT
-            elif "MISSING_UNIT" in row_codes:
-                unit_block_status = STATUS_MISSING
+            def rf(col: str) -> Tuple[Optional[float], Optional[str]]:
+                return read_field(row, col, vctx, "Financials", row_key)
 
-        def rf(col: str):
-            return read_field(row, col, vctx, "Financials", row_key)
+            def emit(
+                metric: str,
+                val: Optional[float],
+                unit: str,
+                status: str,
+                warn: Optional[str] = None,
+                *,
+                method: str = "direct",
+            ) -> None:
+                final_val = val
+                final_status = status
+                final_warn = join_warnings(warn, vctx.metric_warnings("Financials", row_key, metric, cid))
 
-        rev, rev_err = rf("revenue")
-        ni, ni_err = rf("net_income")
-        ocf, ocf_err = rf("operating_cash_flow")
-        icf, icf_err = rf("investing_cash_flow")
-        fcf_fin, fcf_fin_err = rf("financing_cash_flow")
-        capex, capex_err = rf("capex")
-        ncf, ncf_err = rf("net_cash_flow")
-        cash_begin, cb_err = rf("cash_begin")
-        cash_end, ce_err = rf("cash_end")
-        cash_bs, cash_bs_err = rf("cash")
-        fx_cash, fx_cash_err = rf("fx_effect_on_cash")
-        total_debt, td_err = rf("total_debt")
+                if period_issue_msg:
+                    if metric in ANNUAL_FLOW_METRICS and final_status == STATUS_OK:
+                        final_val = None
+                        final_status = STATUS_NOT_COMPARABLE
+                        final_warn = join_warnings(final_warn, period_issue_msg)
+                    elif final_status == STATUS_OK:
+                        final_warn = join_warnings(final_warn, period_issue_msg)
 
-        td_derived = False
-        if total_debt is None and td_err != STATUS_INVALID_INPUT:
-            st_d, st_err = rf("short_term_debt")
-            lt_d, lt_err = rf("long_term_debt")
-            if st_err == STATUS_INVALID_INPUT or lt_err == STATUS_INVALID_INPUT:
-                td_err = STATUS_INVALID_INPUT
-            elif st_d is not None and lt_d is not None:
-                if st_d < 0 or lt_d < 0:
-                    td_err = STATUS_INVALID_INPUT
-                else:
-                    total_debt = st_d + lt_d
-                    td_err = None
-                    td_derived = True
-
-        def emit(
-            metric: str,
-            val: Optional[float],
-            unit: str,
-            status: str,
-            warn: Optional[str] = None,
-            *,
-            method: str = "cash_flow",
-        ) -> None:
-            final_val = val
-            final_status = status
-            final_warn = join_warnings(warn, vctx.metric_warnings("Financials", row_key, metric, cid))
-            if period_issue_msg:
-                if metric in ANNUAL_FLOW_METRICS and final_status == STATUS_OK:
-                    final_val = None
-                    final_status = STATUS_NOT_COMPARABLE
-                    final_warn = join_warnings(final_warn, period_issue_msg)
-                elif final_status == STATUS_OK:
-                    final_warn = join_warnings(final_warn, period_issue_msg)
-
-            elig = is_benchmark_eligible(
-                status=final_status,
-                scope=scope,
-                metric=metric,
-                unit=unit,
-                currency=currency,
-                has_period_issue=bool(period_issue_msg),
-                company_id=cid,
-                method=method,
-            )
-            trace_src = build_traceable_source(
-                src,
-                scope=scope,
-                method=method,
-                proxy="none",
-                benchmark_eligible=elig,
-                metric=metric,
-            )
-            ratio_rows.append(
-                make_result_row(
-                    company_id=cid,
-                    year=year,
-                    industry_icb_l3=icb,
-                    metric=metric,
-                    value=final_val,
-                    unit=unit,
+                elig = is_benchmark_eligible(
                     status=final_status,
-                    warning=final_warn,
-                    source=trace_src,
+                    scope=scope,
+                    metric=metric,
+                    unit=unit,
+                    currency=currency,
+                    has_period_issue=bool(period_issue_msg),
+                    company_id=cid,
+                    method=method,
                 )
-            )
-
-        # 1. ocf_margin
-        if ocf_err == STATUS_INVALID_INPUT or rev_err == STATUS_INVALID_INPUT:
-            emit("ocf_margin", None, "ratio", STATUS_INVALID_INPUT, "operating_cash_flow hoặc revenue không hợp lệ")
-        elif rev is not None and rev < 0:
-            emit("ocf_margin", None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})")
-        else:
-            v, st, w = safe_divide(
-                ocf,
-                rev,
-                require_positive_denom=True,
-                allow_negative_num=True,
-                num_name="operating_cash_flow",
-                denom_name="revenue",
-            )
-            emit("ocf_margin", v, "ratio", st, w)
-
-        # 2. ocf_to_net_income
-        if ocf_err == STATUS_INVALID_INPUT or ni_err == STATUS_INVALID_INPUT:
-            emit("ocf_to_net_income", None, "times", STATUS_INVALID_INPUT, "operating_cash_flow hoặc net_income không hợp lệ")
-        else:
-            v, st, w = safe_divide(
-                ocf,
-                ni,
-                require_positive_denom=True,
-                allow_negative_num=True,
-                num_name="operating_cash_flow",
-                denom_name="net_income",
-            )
-            emit("ocf_to_net_income", v, "times", st, w)
-
-        # 3. ocf_to_debt
-        otd_method = "cash_flow_derived_debt" if td_derived else "cash_flow"
-        if ocf_err == STATUS_INVALID_INPUT or td_err == STATUS_INVALID_INPUT:
-            emit("ocf_to_debt", None, "ratio", STATUS_INVALID_INPUT, "operating_cash_flow hoặc total_debt không hợp lệ", method=otd_method)
-        elif total_debt is not None and total_debt < 0:
-            emit("ocf_to_debt", None, "ratio", STATUS_INVALID_INPUT, f"total_debt âm bất thường ({total_debt:g})", method=otd_method)
-        else:
-            v, st, w = safe_divide(
-                ocf,
-                total_debt,
-                require_positive_denom=True,
-                allow_negative_num=True,
-                num_name="operating_cash_flow",
-                denom_name="total_debt",
-            )
-            emit("ocf_to_debt", v, "ratio", st, w, method=otd_method)
-
-        # 4. FCF
-        fcf_original: Optional[float] = None
-        fcf_ratio_val: Optional[float] = None
-        fcf_st = STATUS_OK
-        fcf_w: Optional[str] = None
-        fcf_method = "cash_flow"
-
-        if ocf_err == STATUS_INVALID_INPUT or capex_err == STATUS_INVALID_INPUT:
-            fcf_st, fcf_w = STATUS_INVALID_INPUT, "operating_cash_flow hoặc capex không hợp lệ"
-        elif capex is not None and capex < 0:
-            fcf_st, fcf_w = (
-                STATUS_INVALID_INPUT,
-                f"capex âm ({capex:g}) vi phạm quy ước dấu dương trong Data Dictionary (status: invalid_input); không tự đảo dấu",
-            )
-        elif ocf is None or capex is None:
-            fcf_st, fcf_w = STATUS_MISSING, "Thiếu operating_cash_flow hoặc capex (không tự gán capex = 0)"
-        elif unit_block_status is not None:
-            fcf_st, fcf_w = unit_block_status, "Thiếu hoặc sai đơn vị (unit) cho FCF"
-        elif not currency:
-            fcf_original = float(ocf) - float(capex)
-            fcf_st, fcf_w = STATUS_MISSING, "Thiếu currency để xác minh đơn vị FCF"
-        else:
-            fcf_original = float(ocf) - float(capex)
-            money_scale, scale_err = get_row_money_scale_to_vnd(row, money_unit_to_vnd)
-            if scale_err is not None or money_scale is None:
-                fcf_st, fcf_w = scale_err or STATUS_MISSING, "Thiếu/sai đơn vị (unit) cho FCF"
-            elif currency == "VND":
-                fcf_ratio_val = fcf_original * money_scale
-                fcf_st = STATUS_OK
-            else:
-                fx_rate, fx_err = resolve_fx_rate_to_vnd(row, currency, year, fx_rates_to_vnd)
-                if fx_err == "invalid":
-                    fcf_st, fcf_w = STATUS_INVALID_INPUT, f"Tỷ giá quy đổi {currency}->VND không hợp lệ"
-                elif fx_rate is None:
-                    fcf_st = STATUS_NOT_COMPARABLE
-                    fcf_w = (
-                        f"FCF gốc = {fcf_original:g} {currency} nhưng chưa có tỷ giá xác minh quy đổi sang VND; "
-                        f"đặt N/A (not_comparable) trong Ratio_Results để không trộn đơn vị benchmark"
+                trace_src = build_traceable_source(
+                    src,
+                    scope=scope,
+                    method=method,
+                    proxy="none",
+                    benchmark_eligible=elig,
+                    metric=metric,
+                )
+                ratio_rows.append(
+                    make_result_row(
+                        company_id=cid,
+                        year=year,
+                        industry_icb_l3=icb,
+                        metric=metric,
+                        value=final_val,
+                        unit=unit,
+                        status=final_status,
+                        warning=final_warn,
+                        source=trace_src,
                     )
-                else:
-                    fcf_ratio_val = fcf_original * money_scale * fx_rate
-                    fcf_st = STATUS_OK
-                    fcf_method = "cash_flow_fx_converted"
-                    fcf_w = f"Đã quy đổi FCF từ {fcf_original:g} {currency} sang VND theo tỷ giá xác minh {fx_rate:g}"
-
-        emit("FCF", fcf_ratio_val, "VND", fcf_st, fcf_w, method=fcf_method)
-
-        # 5. capex_to_revenue
-        if capex_err == STATUS_INVALID_INPUT or rev_err == STATUS_INVALID_INPUT:
-            emit("capex_to_revenue", None, "ratio", STATUS_INVALID_INPUT, "capex hoặc revenue không hợp lệ")
-        elif capex is not None and capex < 0:
-            emit(
-                "capex_to_revenue",
-                None,
-                "ratio",
-                STATUS_INVALID_INPUT,
-                f"capex âm ({capex:g}) vi phạm quy ước dấu dương trong Data Dictionary (status: invalid_input)",
-            )
-        elif rev is not None and rev < 0:
-            emit("capex_to_revenue", None, "ratio", STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})")
-        else:
-            v, st, w = safe_divide(
-                capex,
-                rev,
-                require_positive_denom=True,
-                allow_negative_num=False,
-                num_name="capex",
-                denom_name="revenue",
-            )
-            emit("capex_to_revenue", v, "ratio", st, w)
-
-        # Đối chiếu NCF và số dư tiền
-        ncf_reconciled: Optional[bool] = None
-        ncf_diff: Optional[float] = None
-        if ncf is not None and ocf is not None and icf is not None and fcf_fin is not None:
-            expected_ncf = ocf + icf + fcf_fin
-            ncf_diff = ncf - expected_ncf
-            tol = max(recon_abs_tol, recon_rel_tol * max(abs(ncf), abs(expected_ncf), abs(ocf)))
-            ncf_reconciled = abs(ncf_diff) <= tol
-
-        fx_verified = fx_cash_err is None and fx_cash is not None
-        cash_reconciled: Optional[bool] = None
-        cash_diff: Optional[float] = None
-        cash_recon_status = "insufficient_data"
-        cash_recon_warning: Optional[str] = None
-
-        if cash_end is not None and cash_begin is not None and ncf is not None:
-            if fx_cash_err == STATUS_INVALID_INPUT:
-                cash_reconciled = False
-                cash_recon_status = "invalid_fx_input"
-                cash_recon_warning = "fx_effect_on_cash không hợp lệ; không thể đối chiếu số dư tiền"
-            elif not fx_verified:
-                provisional_diff = cash_end - (cash_begin + ncf)
-                cash_diff = provisional_diff
-                cash_reconciled = False
-                cash_recon_status = "unverified_missing_fx"
-                cash_recon_warning = (
-                    f"Thiếu fx_effect_on_cash (chưa xác minh trong BCTC); không kết luận đối chiếu đầy đủ cash_end "
-                    f"(chênh lệch tạm tính nếu giả định fx=0 là {provisional_diff:g})"
                 )
+
+            # Đọc dữ liệu đầu vào
+            rev, rev_err = rf("revenue")
+            ni, ni_err = rf("net_income")
+            a_beg, a_beg_err = rf("assets_begin")
+            a_end, a_end_err = rf("assets_end")
+            e_beg, e_beg_err = rf("equity_begin")
+            e_end, e_end_err = rf("equity_end")
+
+            # Số dư bình quân tài sản và VCSH
+            if a_beg_err == STATUS_INVALID_INPUT or a_end_err == STATUS_INVALID_INPUT:
+                avg_assets, aa_st, aa_w = None, STATUS_INVALID_INPUT, "assets_begin hoặc assets_end không hợp lệ"
             else:
-                expected_ce = cash_begin + ncf + float(fx_cash)
-                cash_diff = cash_end - expected_ce
-                tol = max(recon_abs_tol, recon_rel_tol * max(abs(cash_end), abs(expected_ce)))
-                cash_reconciled = abs(cash_diff) <= tol
-                cash_recon_status = "reconciled" if cash_reconciled else "mismatch"
-                if not cash_reconciled:
-                    cash_recon_warning = f"Lệch đối chiếu số dư tiền: cash_end - (cash_begin + NCF + fx) = {cash_diff:g}"
+                avg_assets, aa_st, aa_w = compute_average(
+                    a_beg,
+                    a_end,
+                    field_label="tài sản",
+                    allow_negative_components=False,
+                )
 
-        bs_cash_diff = (cash_bs - cash_end) if (cash_bs is not None and cash_end is not None) else np.nan
+            if e_beg_err == STATUS_INVALID_INPUT or e_end_err == STATUS_INVALID_INPUT:
+                avg_equity, ae_st, ae_w = None, STATUS_INVALID_INPUT, "equity_begin hoặc equity_end không hợp lệ"
+            else:
+                avg_equity, ae_st, ae_w = compute_average(
+                    e_beg,
+                    e_end,
+                    field_label="VCSH",
+                    allow_negative_components=True,
+                    check_sign_flip=True,
+                )
 
-        summary_rows.append(
-            {
-                "company_id": cid,
-                "year": year,
-                "currency": currency or None,
-                "operating_cash_flow": ocf,
-                "investing_cash_flow": icf,
-                "financing_cash_flow": fcf_fin,
-                "capex": capex,
-                "fcf_original": fcf_original,
-                "fcf_vnd": fcf_ratio_val,
-                "fcf_status": fcf_st,
-                "net_cash_flow": ncf,
-                "ncf_diff": ncf_diff,
-                "ncf_reconciled": ncf_reconciled,
-                "cash_begin": cash_begin,
-                "cash_end": cash_end,
-                "fx_effect_on_cash": fx_cash,
-                "fx_verified": fx_verified,
-                "cash_diff": cash_diff,
-                "cash_reconciled": cash_reconciled,
-                "cash_reconciliation_status": cash_recon_status,
-                "cash_reconciliation_warning": cash_recon_warning,
-                "bs_cash_diff": bs_cash_diff,
-            }
-        )
+            # 1. ROS = net_income / revenue
+            if ni_err == STATUS_INVALID_INPUT or rev_err == STATUS_INVALID_INPUT:
+                ros_val, ros_st, ros_w = None, STATUS_INVALID_INPUT, "net_income hoặc revenue không hợp lệ"
+            elif rev is not None and rev < 0:
+                ros_val, ros_st, ros_w = None, STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})"
+            else:
+                ros_val, ros_st, ros_w = safe_divide(
+                    ni,
+                    rev,
+                    require_positive_denom=True,
+                    allow_negative_num=True,
+                    num_name="net_income",
+                    denom_name="revenue",
+                )
 
-    return {
-        "ratios": pd.DataFrame(ratio_rows, columns=RATIO_RESULTS_COLUMNS),
-        "summary": pd.DataFrame(summary_rows),
-    }
+            # 2. ATO = revenue / avg_assets
+            if rev_err == STATUS_INVALID_INPUT or aa_st == STATUS_INVALID_INPUT:
+                ato_val, ato_st, ato_w = None, STATUS_INVALID_INPUT, aa_w or "revenue hoặc tài sản không hợp lệ"
+            elif rev is not None and rev < 0:
+                ato_val, ato_st, ato_w = None, STATUS_INVALID_INPUT, f"revenue âm bất thường ({rev:g})"
+            elif aa_st != STATUS_OK:
+                ato_val, ato_st, ato_w = None, aa_st, aa_w
+            else:
+                ato_val, ato_st, ato_w = safe_divide(
+                    rev,
+                    avg_assets,
+                    require_positive_denom=True,
+                    allow_negative_num=False,
+                    num_name="revenue",
+                    denom_name="avg_assets",
+                )
+
+            # 3. EM = avg_assets / avg_equity
+            if aa_st == STATUS_INVALID_INPUT or ae_st == STATUS_INVALID_INPUT:
+                em_val, em_st, em_w = None, STATUS_INVALID_INPUT, join_warnings(aa_w, ae_w)
+            elif aa_st != STATUS_OK:
+                em_val, em_st, em_w = None, aa_st, aa_w
+            elif ae_st != STATUS_OK:
+                em_val, em_st, em_w = None, ae_st, ae_w
+            else:
+                em_val, em_st, em_w = safe_divide(
+                    avg_assets,
+                    avg_equity,
+                    require_positive_denom=True,
+                    allow_negative_num=False,
+                    num_name="avg_assets",
+                    denom_name="avg_equity",
+                )
+
+            emit("EM", em_val, "times", em_st, em_w, method="direct")
+
+            # Tính ROE trực tiếp để kiểm tra chéo với ROE_DUPONT
+            if ni_err == STATUS_INVALID_INPUT or ae_st == STATUS_INVALID_INPUT:
+                roe_direct_val, roe_direct_st = None, STATUS_INVALID_INPUT
+            elif ae_st != STATUS_OK:
+                roe_direct_val, roe_direct_st = None, ae_st
+            else:
+                roe_direct_val, roe_direct_st, _ = safe_divide(
+                    ni,
+                    avg_equity,
+                    require_positive_denom=True,
+                    allow_negative_num=True,
+                    num_name="net_income",
+                    denom_name="avg_equity",
+                )
+
+            # 4. ROE_DUPONT = ROS * ATO * EM
+            if ros_st == STATUS_OK and ato_st == STATUS_OK and em_st == STATUS_OK:
+                roe_dupont = float(ros_val) * float(ato_val) * float(em_val)
+                reconcile_warn: Optional[str] = None
+                if roe_direct_st == STATUS_OK and roe_direct_val is not None:
+                    diff = abs(roe_dupont - float(roe_direct_val))
+                    if diff > float(reconcile_tol):
+                        reconcile_warn = (
+                            f"Chênh lệch kiểm tra chéo ROE_DUPONT ({roe_dupont:.6f}) "
+                            f"và ROE trực tiếp ({roe_direct_val:.6f}): |delta|={diff:.2e}"
+                        )
+                emit("ROE_DUPONT", roe_dupont, "ratio", STATUS_OK, reconcile_warn, method="dupont_3_factor")
+            else:
+                err_st, err_w = _first_component_error(
+                    [("ROS", ros_st, ros_w), ("ATO", ato_st, ato_w), ("EM", em_st, em_w)]
+                )
+                emit("ROE_DUPONT", None, "ratio", err_st, err_w, method="dupont_3_factor")
+
+    return pd.DataFrame(ratio_rows, columns=RATIO_RESULTS_COLUMNS)
