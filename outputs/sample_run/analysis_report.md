@@ -1,9 +1,9 @@
 > [!WARNING]
-> **CẢNH BÁO DỮ LIỆU MÔ PHỎNG / KIỂM THỬ:** Báo cáo này được sinh từ dữ liệu mô phỏng (data_mode=simulated được truyền rõ ràng), **KHÔNG PHẢI** báo cáo tài chính thực tế của doanh nghiệp niêm yết. Không sử dụng các số liệu này cho mục đích đầu tư hoặc nộp làm kết quả thực tế.
+> **CẢNH BÁO DỮ LIỆU MÔ PHỎNG / KIỂM THỬ:** Báo cáo này được sinh từ dữ liệu mô phỏng (data_mode=simulated được truyền rõ ràng; tên file chứa 'synthetic'; Financials.source chứa dấu hiệu 'test_source_'; Financials.company_name chứa dấu hiệu 'test corp'; Transport_Operations.source chứa dấu hiệu 'test_ops_'; Market_Monthly.source chứa dấu hiệu 'test_mkt_'; Sources.source_url chứa dấu hiệu 'example.org'; Sources.note chứa dấu hiệu 'synthetic'), **KHÔNG PHẢI** báo cáo tài chính thực tế của doanh nghiệp niêm yết. Không sử dụng các số liệu này cho mục đích đầu tư hoặc nộp làm kết quả thực tế.
 
 # Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
 
-> **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn 2021–2025, có năm 2020 và mốc `2020-12` hỗ trợ). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
+> **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn `2021–2025`, năm hỗ trợ tài chính `2020`, mốc giá CAPM `2020-12`). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
 
 ---
 
@@ -12,10 +12,10 @@
 - **Doanh nghiệp mục tiêu (`company_id`):** `TMS` — `Test Corp TMS`
 - **Nhóm ngành (ICB L3):** `502060` (mã gốc: `502060`, phiên bản: `ICB v5.2`, nguồn: `FTSE Russell`; nếu chưa xác minh thì ghi `N/A` và gắn cảnh báo mẫu cố định)
 - **Mẫu so sánh của nhóm (`peer_set_id`):** `GROUP_5_LOGISTICS (GMD, VSC, TMS, PVT, HAH)` (mặc định `GROUP_5_LOGISTICS`: `GMD`, `VSC`, `TMS`, `PVT`, `HAH`; quy ước bao gồm mục tiêu: `inclusive (bao gồm DN mục tiêu khi đủ điều kiện)`, `peer_count = 5`)
-- **Giai đoạn phân tích:** `2021–2025` (năm `2020` và mốc giá `2020-12` chỉ dùng làm cơ sở số dư đầu kỳ / YoY / lợi suất đầu kỳ)
+- **Giai đoạn phân tích:** `2021–2025` (năm hỗ trợ tài chính: `2020`; kỳ ước lượng CAPM riêng: `2021-01` – `2025-12`, mốc giá `2020-12`)
 - **Phạm vi BCTC & kiểm toán:** `consolidated` (`consolidated` / `separate`), kiểm toán: `True`, ý kiến kiểm toán: `Unqualified`, trình bày lại: `False`
 - **Tiền tệ & đơn vị lưu chuẩn:** `VND` (lưu máy `money` theo quy ước đã chốt, hiển thị báo cáo theo `triệu VND`, ví dụ `triệu VND` hoặc `tỷ VND`)
-- **Nguồn tham chiếu / commit / ngày lập:** `deterministic` | `5771378` | `PASS | DỮ LIỆU MÔ PHỎNG / KIỂM THỬ (KHÔNG PHẢI BCTC THỰC TẾ)`
+- **Nguồn tham chiếu / commit / ngày lập:** `deterministic` | `be9a501` | `PASS | DỮ LIỆU MÔ PHỎNG / KIỂM THỬ (KHÔNG PHẢI BCTC THỰC TẾ)`
 
 | Chỉ tiêu tóm tắt (2025) | Giá trị | Đơn vị hiển thị | So với kỳ trước | Benchmark (`peer_count=5`) | `status` | `warning` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -36,7 +36,7 @@
 | Hạng mục kiểm tra | Trạng thái | Chi tiết / Chênh lệch (`triệu VND`) | Xử lý / Ghi chú |
 | :--- | :---: | :--- | :--- |
 | Sheet & header (9 sheet, 74 cột `Financials`, 63 `Formula_Index`) | `PASS` | `Khớp schema chuẩn 9 sheet / 74 cột Financials / 63 Formula_Index` | `Giữ nguyên cấu trúc mẫu chuẩn` |
-| Khóa trùng & kỳ (`2020–2025`, `2020-12`) | `PASS` | `Không có khóa trùng chặn phân tích` | `Đối chiếu phạm vi 2020–2025` |
+| Khóa trùng & kỳ (`2020–2025`, mốc CAPM `2020-12`) | `PASS` | `Không có khóa trùng chặn phân tích` | `Đối chiếu phạm vi 2020–2025` |
 | Phạm vi BCTC (`consolidated`/`separate`) & tiền tệ | `PASS` | `scope=consolidated, currency=VND` | `Kiểm tra tỷ giá nếu dùng ngoại tệ; không trộn consolidated/separate` |
 | Đối chiếu BCĐKT (`assets_end = liab + equity_end`) | `OK` | `0 / không phát hiện cảnh báo lệch` | `Không tự sửa số liệu gốc` |
 | Đối chiếu LCTT (`NCF = CFO+CFI+CFF`, `cash_end`) | `OK` | `NCF diff=0.00; cash_end status=reconciled` | `Xem sheet Cash_Flow_Summary và validation_log.csv` |
@@ -104,7 +104,7 @@
 
 ## 7. Mô hình hồi quy và CAPM (bảng riêng ngoài `Ratio_Results`)
 
-- **Kỳ dữ liệu tháng (`Market_Monthly`):** `2021-01` – `2025-12` (mốc giá `2020-12` chỉ dùng tính lợi suất `2021-01`; `n_obs = 60`, tối thiểu `36`, khuyến nghị `60`).
+- **Kỳ dữ liệu tháng (`Market_Monthly`):** `2021-01` – `2025-12` (mốc giá `2020-12` chỉ dùng làm giá tham chiếu đầu kỳ ước lượng CAPM; tách biệt với giai đoạn BCTC `2021–2025`; `n_obs = 60`, tối thiểu `36`, khuyến nghị `60`).
 - **Chỉ số tham chiếu & Rf:** `VN-Index` | `Rf_annual` = `4.00%` | Quy đổi tháng: `effective` | Covariance: `OLS` (`OLS` / `HC3` / `HAC`).
 - **Ước lượng chi phí vốn chủ sở hữu:** `Ke = Rf_annual + beta * ERP_annual` = `11.87%` (giả định `ERP_annual`: `7.00%`, ngày định giá: `2025-12-31`, `status`: `ok`).
 

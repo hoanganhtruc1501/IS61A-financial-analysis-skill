@@ -1,8 +1,8 @@
 {
-  "pipeline_version": "1.0.1",
+  "pipeline_version": "1.0.2",
   "source_workbook": "C:\\shared_folder\\IS61A-financial-analysis-skill\\outputs\\sample_run\\synthetic_5co_demo.xlsx",
   "source_workbook_sha256": "48d425c6ed2c10c1dff5bdde4dcad9c94dcf464d06938ae966bf72e715266db2",
-  "source_commit_sha": "5771378",
+  "source_commit_sha": "be9a501",
   "run_timestamp": "deterministic",
   "target_company": "TMS",
   "peer_companies": [
@@ -31,14 +31,21 @@
   "is_simulated_dataset": true,
   "data_label": "DỮ LIỆU MÔ PHỎNG / KIỂM THỬ (KHÔNG PHẢI BCTC THỰC TẾ)",
   "simulated_detection_reasons": [
-    "data_mode=simulated được truyền rõ ràng"
+    "data_mode=simulated được truyền rõ ràng",
+    "tên file chứa 'synthetic'",
+    "Financials.source chứa dấu hiệu 'test_source_'",
+    "Financials.company_name chứa dấu hiệu 'test corp'",
+    "Transport_Operations.source chứa dấu hiệu 'test_ops_'",
+    "Market_Monthly.source chứa dấu hiệu 'test_mkt_'",
+    "Sources.source_url chứa dấu hiệu 'example.org'",
+    "Sources.note chứa dấu hiệu 'synthetic'"
   ],
   "excluded_simulated_records": {},
   "rows_financials": 30,
   "rows_transport_ops": 25,
   "rows_market_monthly": 305,
   "rows_sources": 1,
-  "benchmark_mode": "single_peer_set",
+  "benchmark_mode": "simulated_peer_set",
   "ratio_result_rows": 2950,
   "unique_metrics_computed": 118,
   "benchmark_rows": 590,
