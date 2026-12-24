@@ -1,4 +1,4 @@
-work/advanced-analysis
+"""
 Triển khai đúng đặc tả tại:
 - references/industry_benchmark.md (v1.2)
 - references/financial_formulas.md (Mục C)

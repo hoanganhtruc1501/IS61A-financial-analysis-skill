@@ -1560,8 +1560,10 @@ def calculate_financial_ratios(
     # NHÓM 11 (phần Transport_Operations): 8 chỉ tiêu đặc thù vận tải & cảng biển
     # =========================================================================
     if to_df is not None and not to_df.empty:
-        # Đếm số phân khúc mỗi (cid, year) để tránh trùng khóa trong Ratio_Results
-        seg_counts: Dict[Tuple[str, int], int] = {}
+        # Mã phân khúc ổn định theo industry_specific_ratios.md, kể cả chỉ có một phân khúc.
+        wide_segment_ids = {"", "ALL", "TOTAL", "CONSOLIDATED", "COMPANY"}
+        seg_counts: Dict[Tuple[str, int, str], int] = {}
+        seen_transport_metrics = set()
         parsed_to_rows: List[Tuple[Any, str, int, str, pd.Series]] = []
 
         for idx, row in to_df.iterrows():
@@ -1577,7 +1579,9 @@ def calculate_financial_ratios(
             if target_year_set is not None and year not in target_year_set:
                 continue
             seg_id = "" if is_blank(row.get("segment_id")) else str(row.get("segment_id")).strip()
-            seg_counts[(cid, year)] = seg_counts.get((cid, year), 0) + 1
+            segment_code = "" if seg_id.upper() in wide_segment_ids else seg_id
+            segment_key = (cid, year, segment_code)
+            seg_counts[segment_key] = seg_counts.get(segment_key, 0) + 1
             parsed_to_rows.append((idx, cid, year, seg_id, row))
 
         for idx, cid, year, seg_id, row in parsed_to_rows:
@@ -1588,7 +1592,8 @@ def calculate_financial_ratios(
             currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
             period_issue_msg = vctx.has_non_annual_period_issue("Transport_Operations", row_key, row, year=year)
             unit_block_status = to_unit_errs.get(idx)
-            multi_seg = seg_counts[(cid, year)] > 1
+            segment_code = "" if seg_id.upper() in wide_segment_ids else seg_id
+            duplicate_segment = seg_counts[(cid, year, segment_code)] > 1
 
             def trf(col: str) -> Tuple[Optional[float], Optional[str]]:
                 return read_field(row, col, vctx, "Transport_Operations", row_key)
@@ -1613,10 +1618,18 @@ def calculate_financial_ratios(
                 *,
                 method: str = "transport_ops",
             ) -> None:
-                metric_name = f"{base_metric}::{seg_id}" if (multi_seg and seg_id) else base_metric
+                metric_name = f"{base_metric}__{segment_code}" if segment_code else base_metric
+                result_key = (cid, year, metric_name)
+                if result_key in seen_transport_metrics:
+                    return
+                seen_transport_metrics.add(result_key)
                 final_val = val
                 final_status = status
                 final_warn = join_warnings(warn, vctx.metric_warnings("Transport_Operations", row_key, base_metric, cid))
+                if duplicate_segment:
+                    final_val = None
+                    final_status = STATUS_INVALID_INPUT
+                    final_warn = join_warnings(final_warn, "Trùng khóa phân khúc Transport_Operations sau chuẩn hóa; không chọn tùy ý một dòng.")
                 if period_issue_msg and base_metric in ANNUAL_FLOW_METRICS and final_status == STATUS_OK:
                     final_val = None
                     final_status = STATUS_NOT_COMPARABLE
