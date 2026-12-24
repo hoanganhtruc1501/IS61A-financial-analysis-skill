@@ -923,6 +923,9 @@ def calculate_financial_ratios(
             currency = "" if is_blank(row.get("currency")) else str(row.get("currency")).strip().upper()
             period_issue_msg = period_issues_by_year[year]
             row_codes = vctx.get_row_issue_codes("Financials", row_key, cid)
+            # Optional manual verification through the existing validation_issues API.
+            # Never infer these facts from missing balances or from another year.
+            verified = vctx.get_row_issue_codes("Financials", row_key)
 
             unit_block_status = fin_unit_errs.get(idx)
             if unit_block_status is None:
@@ -1083,6 +1086,11 @@ def calculate_financial_ratios(
 
             if inv_beg_err == STATUS_INVALID_INPUT or inv_end_err == STATUS_INVALID_INPUT:
                 avg_inv, ainv_st, ainv_w = None, STATUS_INVALID_INPUT, "inventory_begin hoặc inventory_end không hợp lệ"
+            elif "NO_INVENTORY_CONFIRMED" in verified:
+                if inv_beg not in (None, 0) or inv_end not in (None, 0):
+                    avg_inv, ainv_st, ainv_w = None, STATUS_INVALID_INPUT, "Số dư mâu thuẫn với xác nhận không phát sinh tồn kho"
+                else:
+                    avg_inv, ainv_st, ainv_w = None, STATUS_NOT_APPLICABLE, "Đã xác minh doanh nghiệp không phát sinh tồn kho"
             else:
                 avg_inv, ainv_st, ainv_w = compute_average(inv_beg, inv_end, field_label="hàng tồn kho", allow_negative_components=False)
 
@@ -1494,6 +1502,8 @@ def calculate_financial_ratios(
                 mcap_st, mcap_w = STATUS_INVALID_INPUT, f"shares_outstanding phải là số nguyên dương (nhận {shares_val:g})"
             elif price_date_block_st is not None:
                 mcap_st, mcap_w = price_date_block_st, price_date_block_w
+            elif "SHARES_REFERENCE_MISMATCH" in verified:
+                mcap_st, mcap_w = STATUS_NOT_COMPARABLE, "Ngày chốt số cổ phiếu khác ngày giá tham chiếu"
             elif price_val is None or shares_val is None:
                 mcap_st, mcap_w = STATUS_MISSING, "Thiếu stock_price hoặc shares_outstanding để tính market_cap"
             else:
@@ -1789,12 +1799,12 @@ def _first_error_status(
     items: Sequence[Tuple[str, str, Optional[str]]],
 ) -> Tuple[str, Optional[str]]:
     priority = [
+        STATUS_NOT_APPLICABLE,
         STATUS_INVALID_INPUT,
         STATUS_NOT_COMPARABLE,
         STATUS_INVALID_DENOM,
         STATUS_ZERO_DENOM,
         STATUS_MISSING,
-        STATUS_NOT_APPLICABLE,
     ]
     for p_st in priority:
         hits = [(name, w) for name, st, w in items if st == p_st]

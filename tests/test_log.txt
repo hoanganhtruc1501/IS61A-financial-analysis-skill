@@ -1,0 +1,300 @@
+IS61A | work/tests | 2026-12-24 | Windows, Python 3.12.14
+main c9103cbe3a263d1dfd1a30671dc5e4485437a5e1
+work/tests before sync 8696a39d9d44bf1204996dddd8d82049747d71a5
+merged baseline 566b33a076d4e1cbc839f03314b2926e5e2dcf1f
+test revision 6095bade0046941a76f63c7b208f4627b41fd7c3
+Logs below omit local paths and package installation locations.
+All 163 baseline node IDs retained. Collection == execution (same order, no duplicate IDs).
+The 116 direct checks are a subset of the suite. The three Excel boundary cases were added last.
+
+merged: tests=163 failures=5 errors=0 skipped=0 time=114.920s
+  FAIL test_market_ratios_conditions_and_pb_fx_conversion
+  FAIL test_transport_all_and_total_segment_no_suffix
+  FAIL test_edge_zero_negative_equity_scope_and_proxy_credit
+  FAIL test_report_limits
+  FAIL test_full_5_company_pipeline_and_determinism
+
+fixes + integration: tests=229 failures=1 errors=0 skipped=0 time=128.870s
+  FAIL test_simulated_report_and_metadata
+
+template + dictionary: tests=230 failures=0 errors=0 skipped=0 time=96.315s
+
+final: tests=233 failures=0 errors=0 skipped=0 time=98.434s
+
+$ python -m pip install --no-index --disable-pip-version-check -r requirements.txt
+Requirement already satisfied: pandas<3,>=2.0 2.2.3
+Requirement already satisfied: numpy<2,>=1.26 1.26.4
+Requirement already satisfied: openpyxl<4,>=3.1.2 3.1.5
+Requirement already satisfied: scipy<2,>=1.11 1.14.1
+Requirement already satisfied: statsmodels<0.15,>=0.14 0.14.4
+Requirement already satisfied: pytest<9,>=7 8.3.5
+
+$ python -m compileall -f financial-analysis-skill/scripts
+Listing 'financial-analysis-skill/scripts'...
+Compiling 'financial-analysis-skill/scripts\\capm_analysis.py'...
+Compiling 'financial-analysis-skill/scripts\\cash_flow_analysis.py'...
+Compiling 'financial-analysis-skill/scripts\\dupont_analysis.py'...
+Compiling 'financial-analysis-skill/scripts\\financial_ratios.py'...
+Compiling 'financial-analysis-skill/scripts\\generate_report.py'...
+Compiling 'financial-analysis-skill/scripts\\horizontal_analysis.py'...
+Compiling 'financial-analysis-skill/scripts\\industry_benchmark.py'...
+Compiling 'financial-analysis-skill/scripts\\run_analysis.py'...
+Compiling 'financial-analysis-skill/scripts\\validate_data.py'...
+Compiling 'financial-analysis-skill/scripts\\vertical_analysis.py'...
+
+$ python -m pytest tests/ --collect-only -q
+233 tests collected in 7.12s
+tests/test_advanced_analysis.py  14
+tests/test_capm.py  12
+tests/test_formulas.py  116
+tests/test_integration.py  70
+tests/test_integration_pipeline.py  12
+tests/test_validate_data.py  9
+
+$ python -m pytest tests/ -v --tb=short -rsf --junitxml=../qa.xml
+tests/test_advanced_analysis.py::TestHorizontalAnalysis::test_period_length_6m_vs_12m_blocked PASSED [  0%]
+tests/test_advanced_analysis.py::TestHorizontalAnalysis::test_sim_hor_full_standard_and_negative_current PASSED [  0%]
+tests/test_advanced_analysis.py::TestHorizontalAnalysis::test_strict_scope_currency_and_default_years_2021_2025 PASSED [  1%]
+tests/test_advanced_analysis.py::TestHorizontalAnalysis::test_zero_and_negative_base_and_duplicate_key_blocked PASSED [  1%]
+tests/test_advanced_analysis.py::TestVerticalAnalysis::test_period_scope_duplicate_and_default_years_2021_2025 PASSED [  2%]
+tests/test_advanced_analysis.py::TestVerticalAnalysis::test_sim_vert_full_and_edge_denominators PASSED [  2%]
+tests/test_advanced_analysis.py::TestIndustryBenchmark::test_fixed_5dn_vs_fixed_4dn_and_leave_one_out PASSED [  3%]
+tests/test_advanced_analysis.py::TestIndustryBenchmark::test_group5_restriction_duplicates_and_boolean_flags PASSED [  3%]
+tests/test_advanced_analysis.py::TestIndustryBenchmark::test_mixed_scopes_unique_keys_and_missing_scope_blocked PASSED [  3%]
+tests/test_advanced_analysis.py::TestIndustryBenchmark::test_peer_count_thresholds_0_to_5 PASSED [  4%]
+tests/test_advanced_analysis.py::TestCAPMAnalysis::test_35_36_60_obs_negative_beta_and_zero_variance PASSED [  4%]
+tests/test_advanced_analysis.py::TestCAPMAnalysis::test_capm_builtin_self_tests_and_excel_export PASSED [  5%]
+tests/test_advanced_analysis.py::TestCAPMAnalysis::test_cost_of_equity_and_common_months_below_36 PASSED [  5%]
+tests/test_advanced_analysis.py::TestCAPMAnalysis::test_inconsistent_market_data_and_price_date_enforcement PASSED [  6%]
+tests/test_capm.py::test_capm_ols_and_ke[SIM_35] PASSED                  [  6%]
+tests/test_capm.py::test_capm_ols_and_ke[SIM_36] PASSED                  [  6%]
+tests/test_capm.py::test_capm_ols_and_ke[SIM_60] PASSED                  [  7%]
+tests/test_capm.py::test_capm_ols_and_ke[SIM_NEG] PASSED                 [  7%]
+tests/test_capm.py::test_capm_windows_and_diagnostics PASSED             [  8%]
+tests/test_capm.py::test_ke_missing_input[None-0.06-NO_RF] PASSED        [  8%]
+tests/test_capm.py::test_ke_missing_input[0.04-None-NO_ERP] PASSED       [  9%]
+tests/test_capm.py::test_no_market_variation PASSED                      [  9%]
+tests/test_capm.py::test_missing_month_no_bridge PASSED                  [  9%]
+tests/test_capm.py::test_capm_zero_and_unit_beta[0.0] PASSED             [ 10%]
+tests/test_capm.py::test_capm_zero_and_unit_beta[1.0] PASSED             [ 10%]
+tests/test_capm.py::test_capm_short_common_window PASSED                 [ 11%]
+tests/test_formulas.py::test_01_simulated_data_basic PASSED              [ 11%]
+tests/test_formulas.py::test_02_excel_sample_matches_expected_results PASSED [ 12%]
+tests/test_formulas.py::test_03_schema_15_columns_and_7_statuses PASSED  [ 12%]
+tests/test_formulas.py::test_04_all_58_financial_formulas_exact PASSED   [ 12%]
+tests/test_formulas.py::test_05_formula_cross_links PASSED               [ 13%]
+tests/test_formulas.py::test_06_negative_revenue_and_abnormal_balances PASSED [ 13%]
+tests/test_formulas.py::test_07_validate_data_integration PASSED         [ 14%]
+tests/test_formulas.py::test_08_market_ratios_and_fx_conversion PASSED   [ 14%]
+tests/test_formulas.py::test_09_industry_specific_transport_ratios PASSED [ 15%]
+tests/test_formulas.py::test_10_cash_flow_analysis_and_reconciliation PASSED [ 15%]
+tests/test_formulas.py::test_11_dupont_and_benchmark_metadata PASSED     [ 15%]
+tests/test_formulas.py::test_12_negative_equity_and_negative_ebitda PASSED [ 16%]
+tests/test_formulas.py::test_13_price_date_and_shares_outstanding_guards PASSED [ 16%]
+tests/test_formulas.py::test_14_yoy_and_cagr_comparability_guards PASSED [ 17%]
+tests/test_formulas.py::test_15_default_analysis_period_and_unified_metadata PASSED [ 17%]
+tests/test_formulas.py::test_16_integration_with_industry_benchmark PASSED [ 18%]
+tests/test_formulas.py::test_17_transport_segment_keys_and_duplicates PASSED [ 18%]
+tests/test_formulas.py::test_lumen_inline_expected_results PASSED        [ 18%]
+tests/test_formulas.py::test_excel_sample_matches_expected_results PASSED [ 19%]
+tests/test_formulas.py::test_schema_15_columns_and_7_statuses PASSED     [ 19%]
+tests/test_formulas.py::test_all_58_formulas_exact_values PASSED         [ 20%]
+tests/test_formulas.py::test_cross_formula_identities PASSED             [ 20%]
+tests/test_formulas.py::test_negative_revenue_and_component_balance_invalid_input PASSED [ 21%]
+tests/test_formulas.py::test_validate_data_integration_selective_blocking PASSED [ 21%]
+tests/test_formulas.py::test_market_ratios_conditions_and_pb_fx_conversion PASSED [ 21%]
+tests/test_formulas.py::test_transport_all_and_total_segment_no_suffix PASSED [ 22%]
+tests/test_formulas.py::test_cash_flow_capex_negative_fcf_foreign_and_missing_fx PASSED [ 22%]
+tests/test_formulas.py::test_dupont_invalid_input_and_reconciliation_mismatch PASSED [ 23%]
+tests/test_formulas.py::test_edge_zero_negative_equity_scope_and_proxy_credit PASSED [ 23%]
+tests/test_formulas.py::test_workbook_schema_and_trace PASSED            [ 24%]
+tests/test_formulas.py::test_validator_normal PASSED                     [ 24%]
+tests/test_formulas.py::test_validator_replay[E09] PASSED                [ 24%]
+tests/test_formulas.py::test_validator_replay[E10] PASSED                [ 25%]
+tests/test_formulas.py::test_validator_replay[E11] PASSED                [ 25%]
+tests/test_formulas.py::test_validator_replay[E12] PASSED                [ 26%]
+tests/test_formulas.py::test_validator_replay[E13] PASSED                [ 26%]
+tests/test_formulas.py::test_validator_replay[E14] PASSED                [ 27%]
+tests/test_formulas.py::test_formula63_core[F01] PASSED                  [ 27%]
+tests/test_formulas.py::test_formula63_core[F02] PASSED                  [ 27%]
+tests/test_formulas.py::test_formula63_core[F03] PASSED                  [ 28%]
+tests/test_formulas.py::test_formula63_core[F04] PASSED                  [ 28%]
+tests/test_formulas.py::test_formula63_core[F05] PASSED                  [ 29%]
+tests/test_formulas.py::test_formula63_core[F06] PASSED                  [ 29%]
+tests/test_formulas.py::test_formula63_core[F07] PASSED                  [ 30%]
+tests/test_formulas.py::test_formula63_core[F08] PASSED                  [ 30%]
+tests/test_formulas.py::test_formula63_core[F09] PASSED                  [ 30%]
+tests/test_formulas.py::test_formula63_core[F10] PASSED                  [ 31%]
+tests/test_formulas.py::test_formula63_core[F11] PASSED                  [ 31%]
+tests/test_formulas.py::test_formula63_core[F12] PASSED                  [ 32%]
+tests/test_formulas.py::test_formula63_core[F13] PASSED                  [ 32%]
+tests/test_formulas.py::test_formula63_core[F14] PASSED                  [ 33%]
+tests/test_formulas.py::test_formula63_core[F15] PASSED                  [ 33%]
+tests/test_formulas.py::test_formula63_core[F16] PASSED                  [ 33%]
+tests/test_formulas.py::test_formula63_core[F17] PASSED                  [ 34%]
+tests/test_formulas.py::test_formula63_core[F18] PASSED                  [ 34%]
+tests/test_formulas.py::test_formula63_core[F19] PASSED                  [ 35%]
+tests/test_formulas.py::test_formula63_core[F20] PASSED                  [ 35%]
+tests/test_formulas.py::test_formula63_core[F21] PASSED                  [ 36%]
+tests/test_formulas.py::test_formula63_core[F22] PASSED                  [ 36%]
+tests/test_formulas.py::test_formula63_core[F23] PASSED                  [ 36%]
+tests/test_formulas.py::test_formula63_core[F24] PASSED                  [ 37%]
+tests/test_formulas.py::test_formula63_core[F25] PASSED                  [ 37%]
+tests/test_formulas.py::test_formula63_core[F26] PASSED                  [ 38%]
+tests/test_formulas.py::test_formula63_core[F27] PASSED                  [ 38%]
+tests/test_formulas.py::test_formula63_core[F28] PASSED                  [ 39%]
+tests/test_formulas.py::test_formula63_core[F29] PASSED                  [ 39%]
+tests/test_formulas.py::test_formula63_core[F30] PASSED                  [ 39%]
+tests/test_formulas.py::test_formula63_core[F31] PASSED                  [ 40%]
+tests/test_formulas.py::test_formula63_core[F32] PASSED                  [ 40%]
+tests/test_formulas.py::test_formula63_core[F33] PASSED                  [ 41%]
+tests/test_formulas.py::test_formula63_core[F34] PASSED                  [ 41%]
+tests/test_formulas.py::test_formula63_core[F35] PASSED                  [ 42%]
+tests/test_formulas.py::test_formula63_core[F36] PASSED                  [ 42%]
+tests/test_formulas.py::test_formula63_core[F37] PASSED                  [ 42%]
+tests/test_formulas.py::test_formula63_core[F38] PASSED                  [ 43%]
+tests/test_formulas.py::test_formula63_core[F39] PASSED                  [ 43%]
+tests/test_formulas.py::test_formula63_core[F40] PASSED                  [ 44%]
+tests/test_formulas.py::test_formula63_core[F41] PASSED                  [ 44%]
+tests/test_formulas.py::test_formula63_core[F42] PASSED                  [ 45%]
+tests/test_formulas.py::test_formula63_core[F43] PASSED                  [ 45%]
+tests/test_formulas.py::test_formula63_core[F44] PASSED                  [ 45%]
+tests/test_formulas.py::test_formula63_core[F45] PASSED                  [ 46%]
+tests/test_formulas.py::test_formula63_core[F46] PASSED                  [ 46%]
+tests/test_formulas.py::test_formula63_core[F47] PASSED                  [ 47%]
+tests/test_formulas.py::test_formula63_core[F48] PASSED                  [ 47%]
+tests/test_formulas.py::test_formula63_core[F49] PASSED                  [ 48%]
+tests/test_formulas.py::test_formula63_core[F55] PASSED                  [ 48%]
+tests/test_formulas.py::test_formula63_core[F56] PASSED                  [ 48%]
+tests/test_formulas.py::test_formula63_core[F57] PASSED                  [ 49%]
+tests/test_formulas.py::test_formula63_core[F58] PASSED                  [ 49%]
+tests/test_formulas.py::test_formula63_core[F59] PASSED                  [ 50%]
+tests/test_formulas.py::test_formula63_core[F60] PASSED                  [ 50%]
+tests/test_formulas.py::test_formula63_core[F61] PASSED                  [ 51%]
+tests/test_formulas.py::test_formula63_core[F62] PASSED                  [ 51%]
+tests/test_formulas.py::test_formula63_core[F63] PASSED                  [ 51%]
+tests/test_formulas.py::test_formula_edges[E01] PASSED                   [ 52%]
+tests/test_formulas.py::test_formula_edges[E02] PASSED                   [ 52%]
+tests/test_formulas.py::test_formula_edges[E03] PASSED                   [ 53%]
+tests/test_formulas.py::test_formula_edges[E04] PASSED                   [ 53%]
+tests/test_formulas.py::test_formula_edges[E05] PASSED                   [ 54%]
+tests/test_formulas.py::test_formula_edges[E06] PASSED                   [ 54%]
+tests/test_formulas.py::test_formula_edges[E07] PASSED                   [ 54%]
+tests/test_formulas.py::test_formula_edges[E08] PASSED                   [ 55%]
+tests/test_formulas.py::test_formula_edges[E15] PASSED                   [ 55%]
+tests/test_formulas.py::test_formula_edges[E16] PASSED                   [ 56%]
+tests/test_formulas.py::test_missing_net_debt_before_ebitda PASSED       [ 56%]
+tests/test_formulas.py::test_report_from_validated_values PASSED         [ 57%]
+tests/test_formulas.py::test_report_limits PASSED                        [ 57%]
+tests/test_formulas.py::test_horizontal_analysis PASSED                  [ 57%]
+tests/test_formulas.py::test_vertical_analysis PASSED                    [ 58%]
+tests/test_formulas.py::test_benchmark_quantiles PASSED                  [ 58%]
+tests/test_formulas.py::test_benchmark_isolation PASSED                  [ 59%]
+tests/test_formulas.py::test_integration_entrypoint PASSED               [ 59%]
+tests/test_formulas.py::test_validated_cash_flow PASSED                  [ 60%]
+tests/test_formulas.py::test_validated_dupont PASSED                     [ 60%]
+tests/test_formulas.py::test_cagr_window_with_support_year PASSED        [ 60%]
+tests/test_integration.py::test_exported_formula[F01] PASSED             [ 61%]
+tests/test_integration.py::test_exported_formula[F02] PASSED             [ 61%]
+tests/test_integration.py::test_exported_formula[F03] PASSED             [ 62%]
+tests/test_integration.py::test_exported_formula[F04] PASSED             [ 62%]
+tests/test_integration.py::test_exported_formula[F05] PASSED             [ 63%]
+tests/test_integration.py::test_exported_formula[F06] PASSED             [ 63%]
+tests/test_integration.py::test_exported_formula[F07] PASSED             [ 63%]
+tests/test_integration.py::test_exported_formula[F08] PASSED             [ 64%]
+tests/test_integration.py::test_exported_formula[F09] PASSED             [ 64%]
+tests/test_integration.py::test_exported_formula[F10] PASSED             [ 65%]
+tests/test_integration.py::test_exported_formula[F11] PASSED             [ 65%]
+tests/test_integration.py::test_exported_formula[F12] PASSED             [ 66%]
+tests/test_integration.py::test_exported_formula[F13] PASSED             [ 66%]
+tests/test_integration.py::test_exported_formula[F14] PASSED             [ 66%]
+tests/test_integration.py::test_exported_formula[F15] PASSED             [ 67%]
+tests/test_integration.py::test_exported_formula[F16] PASSED             [ 67%]
+tests/test_integration.py::test_exported_formula[F17] PASSED             [ 68%]
+tests/test_integration.py::test_exported_formula[F18] PASSED             [ 68%]
+tests/test_integration.py::test_exported_formula[F19] PASSED             [ 69%]
+tests/test_integration.py::test_exported_formula[F20] PASSED             [ 69%]
+tests/test_integration.py::test_exported_formula[F21] PASSED             [ 69%]
+tests/test_integration.py::test_exported_formula[F22] PASSED             [ 70%]
+tests/test_integration.py::test_exported_formula[F23] PASSED             [ 70%]
+tests/test_integration.py::test_exported_formula[F24] PASSED             [ 71%]
+tests/test_integration.py::test_exported_formula[F25] PASSED             [ 71%]
+tests/test_integration.py::test_exported_formula[F26] PASSED             [ 72%]
+tests/test_integration.py::test_exported_formula[F27] PASSED             [ 72%]
+tests/test_integration.py::test_exported_formula[F28] PASSED             [ 72%]
+tests/test_integration.py::test_exported_formula[F29] PASSED             [ 73%]
+tests/test_integration.py::test_exported_formula[F30] PASSED             [ 73%]
+tests/test_integration.py::test_exported_formula[F31] PASSED             [ 74%]
+tests/test_integration.py::test_exported_formula[F32] PASSED             [ 74%]
+tests/test_integration.py::test_exported_formula[F33] PASSED             [ 75%]
+tests/test_integration.py::test_exported_formula[F34] PASSED             [ 75%]
+tests/test_integration.py::test_exported_formula[F35] PASSED             [ 75%]
+tests/test_integration.py::test_exported_formula[F36] PASSED             [ 76%]
+tests/test_integration.py::test_exported_formula[F37] PASSED             [ 76%]
+tests/test_integration.py::test_exported_formula[F38] PASSED             [ 77%]
+tests/test_integration.py::test_exported_formula[F39] PASSED             [ 77%]
+tests/test_integration.py::test_exported_formula[F40] PASSED             [ 78%]
+tests/test_integration.py::test_exported_formula[F41] PASSED             [ 78%]
+tests/test_integration.py::test_exported_formula[F42] PASSED             [ 78%]
+tests/test_integration.py::test_exported_formula[F43] PASSED             [ 79%]
+tests/test_integration.py::test_exported_formula[F44] PASSED             [ 79%]
+tests/test_integration.py::test_exported_formula[F45] PASSED             [ 80%]
+tests/test_integration.py::test_exported_formula[F46] PASSED             [ 80%]
+tests/test_integration.py::test_exported_formula[F47] PASSED             [ 81%]
+tests/test_integration.py::test_exported_formula[F48] PASSED             [ 81%]
+tests/test_integration.py::test_exported_formula[F49] PASSED             [ 81%]
+tests/test_integration.py::test_exported_formula[F50] PASSED             [ 82%]
+tests/test_integration.py::test_exported_formula[F51] PASSED             [ 82%]
+tests/test_integration.py::test_exported_formula[F52] PASSED             [ 83%]
+tests/test_integration.py::test_exported_formula[F53] PASSED             [ 83%]
+tests/test_integration.py::test_exported_formula[F54] PASSED             [ 84%]
+tests/test_integration.py::test_exported_formula[F55] PASSED             [ 84%]
+tests/test_integration.py::test_exported_formula[F56] PASSED             [ 84%]
+tests/test_integration.py::test_exported_formula[F57] PASSED             [ 85%]
+tests/test_integration.py::test_exported_formula[F58] PASSED             [ 85%]
+tests/test_integration.py::test_exported_formula[F59] PASSED             [ 86%]
+tests/test_integration.py::test_exported_formula[F60] PASSED             [ 86%]
+tests/test_integration.py::test_exported_formula[F61] PASSED             [ 87%]
+tests/test_integration.py::test_exported_formula[F62] PASSED             [ 87%]
+tests/test_integration.py::test_exported_formula[F63] PASSED             [ 87%]
+tests/test_integration.py::test_simulated_report_and_metadata PASSED     [ 88%]
+tests/test_integration.py::test_manual_verification_is_scoped PASSED     [ 88%]
+tests/test_integration.py::test_report_suppresses_unusable_values PASSED [ 89%]
+tests/test_integration.py::test_dictionary_and_excel_headers PASSED      [ 89%]
+tests/test_integration.py::test_excel_input_boundary[cash-not-a-number-cash_ratio-invalid_input] PASSED [ 90%]
+tests/test_integration.py::test_excel_input_boundary[assets_end-None-ROA-missing_input] PASSED [ 90%]
+tests/test_integration.py::test_excel_input_boundary[revenue-0-ROS-zero_denominator] PASSED [ 90%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_conditional_missing_data_graceful_na PASSED [ 91%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_custom_period_2023_2024_base_2023_and_capm_separation PASSED [ 91%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_data_modes_auto_real_simulated_and_no_sim_in_real_benchmark PASSED [ 92%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_full_5_company_pipeline_and_determinism PASSED [ 92%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_invalid_workbook_blocked_with_nonzero_exit PASSED [ 93%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_issue1_simulated_data_labeling_real_and_sim_tickers PASSED [ 93%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_issue2_and_3_capm_mapping_and_lossless_regeneration PASSED [ 93%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_issue4_transport_segment_suffix_metrics_in_report PASSED [ 94%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_issue5_real_mode_strips_sim_from_all_output_sheets PASSED [ 94%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_issue6_custom_analysis_years_and_base_year_headings PASSED [ 95%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_issue7_nonexistent_target_company_fails_fast PASSED [ 95%]
+tests/test_integration_pipeline.py::TestIntegrationPipeline::test_real_mode_rejects_synthetic_5co_demo_workbook PASSED [ 96%]
+tests/test_validate_data.py::TestValidateData::test_duplicate_header_and_export_log PASSED [ 96%]
+tests/test_validate_data.py::TestValidateData::test_empty_workbook_rejected_in_data_mode PASSED [ 96%]
+tests/test_validate_data.py::TestValidateData::test_invalid_currency_rejected_in_financials_and_transport_ops PASSED [ 97%]
+tests/test_validate_data.py::TestValidateData::test_metadata_only_rejected_in_data_mode PASSED [ 97%]
+tests/test_validate_data.py::TestValidateData::test_non_annual_period_flagged_non_comparable PASSED [ 98%]
+tests/test_validate_data.py::TestValidateData::test_simulated_company_id_warns_in_all_three_sheets PASSED [ 98%]
+tests/test_validate_data.py::TestValidateData::test_sources_unknown_field_and_orphan_record PASSED [ 99%]
+tests/test_validate_data.py::TestValidateData::test_template_mode_passes_empty_template PASSED [ 99%]
+tests/test_validate_data.py::TestValidateData::test_valid_foreign_currency_warns_fx_rate_without_format_error PASSED [100%]
+======================= 233 passed in 98.44s (0:01:38) ========================
+
+$ python tests/test_formulas.py
+============================ 116 passed in 12.98s =============================
+
+$ python financial-analysis-skill/scripts/run_analysis.py tests/sample_data.xlsx --output-dir ../cli --target-company SIM_B --peers SIM_A,SIM_B --data-mode simulated
+OK: Pipeline completed for SIM_B ([2021, 2022, 2023, 2024, 2025]).
+  Stats    : ratios=574, unique_metrics=134, benchmarks=0, capm=completed
+validation_error_count=0
+validation_warning_count=212
+benchmark_mode=simulated_peer_set
+pipeline_status=completed
+capm_status=completed

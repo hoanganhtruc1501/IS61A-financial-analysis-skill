@@ -32,7 +32,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 _SKILL_DIR = _SCRIPT_DIR.parent
 DEFAULT_TEMPLATE_PATH = _SKILL_DIR / "assets" / "report_template.md"
 
-COLUMNS = ("year", "metric", "value", "unit", "industry_median", "peer_count", "gap", "source")
+COLUMNS = ("year", "metric", "value", "unit", "industry_median", "peer_count", "gap", "source", "status", "warning")
 _PLACEHOLDER_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\}\}")
 
 _DISPLAY_DIVISORS = {
@@ -64,7 +64,7 @@ _GROUP_LABELS = {
 def generate_report(rows: Iterable[Mapping], output: str | Path) -> Path:
     """Ghi bảng kết quả đã kiểm chứng; không tự tính hay suy đoán số liệu."""
     def cell(value: Any) -> str:
-        return "N/A" if value is None else str(value).replace("|", r"\|").replace("\n", " ")
+        return _sanitize_md(value)
 
     lines = [
         "# Kết quả phân tích tài chính",
@@ -72,7 +72,11 @@ def generate_report(rows: Iterable[Mapping], output: str | Path) -> Path:
         "| " + " | ".join(COLUMNS) + " |",
         "| " + " | ".join(["---"] * len(COLUMNS)) + " |",
     ]
-    lines += ["| " + " | ".join(cell(row.get(k)) for k in COLUMNS) + " |" for row in rows]
+    for row in rows:
+        status = row.get("status")
+        blocked = not _is_blank(status) and status != "ok"
+        cells = [cell(None if blocked and key == "value" else row.get(key)) for key in COLUMNS]
+        lines.append("| " + " | ".join(cells) + " |")
     path = Path(output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

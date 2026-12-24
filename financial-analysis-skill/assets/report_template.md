@@ -1,6 +1,6 @@
 # Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
 
-> **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn `{{analysis_period}}`, năm hỗ trợ tài chính `{{support_year}}`, mốc giá CAPM `{{capm_anchor_month}}`). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
+> **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn `{{analysis_period}}`, năm hỗ trợ tài chính `{{support_year}}`, mốc giá CAPM `{{capm_anchor_month}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
 
 ---
 
@@ -181,4 +181,4 @@
 - **BCTC & công bố chính thức:** `{{primary_filings_list}}` (đối chiếu chi tiết từng ô tại sheet `Sources`).
 - **Tài liệu Skill & học phần:** `data_dictionary.md`, `financial_formulas.md`, `industry_benchmark.md`, `regression_guidelines.md`, `ethics.md`, `assets/input_template.xlsx`, `scripts/validate_data.py`, `{{course_references}}`.
 - **Quy ước đã xác định & ghi chú đối chiếu:** Mã trạng thái `invalid_input` và đơn vị tiền tệ lưu chuẩn `VND` đã được xác định trong `references/data_dictionary.md`; các điểm còn mở nếu có: `{{unresolved_issues_note}}` (ví dụ `ISC-02`, `ISC-06`).
-- **Tích hợp `generate_report.py`:** `{{generate_report_integration_note}}` (cần phối hợp thành viên phụ trách script để đọc template và thay thế placeholder `{{...}}` đúng chuẩn).
+- **Tích hợp `generate_report.py`:** {{generate_report_integration_note}}
