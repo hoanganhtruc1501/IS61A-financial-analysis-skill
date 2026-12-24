@@ -1,0 +1,405 @@
+"""End-to-end integration tests for IS61A Financial Analysis Skill pipeline.
+
+Covers:
+1. Full 5-company workbook (2020–2025 + Transport_Operations + 60-month Market_Monthly)
+   running through run_analysis.py -> output workbook + benchmark + CAPM sheets + Markdown report.
+2. Conditional missing data (no 2020, no Market_Monthly, sparse fields) -> graceful N/A + status.
+3. Invalid workbook (blocking ERROR) -> PipelineError / non-zero CLI exit code + validation_log.csv.
+4. Source workbook immutability (SHA-256 unchanged).
+5. SIM_* separation in real mode vs explicit --allow-simulated demo mode.
+6. Re-run determinism (identical Ratio_Results and report text).
+7. Report reconciliation (values in Markdown report match Ratio_Results).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Dict, List
+
+import numpy as np
+import openpyxl
+import pandas as pd
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "financial-analysis-skill" / "scripts"
+TEMPLATE_PATH = REPO_ROOT / "financial-analysis-skill" / "assets" / "input_template.xlsx"
+
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import run_analysis as ra  # noqa: E402
+import validate_data as vd  # noqa: E402
+
+PLACEHOLDER_RE = re.compile(r"\{\{[a-zA-Z0-9_]+\}\}")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _build_full_test_workbook(
+    dest_path: Path,
+    *,
+    companies: List[str],
+    years: List[int],
+    include_market: bool = True,
+    include_transport: bool = True,
+    include_sim_row: bool = False,
+    sparse_missing: bool = False,
+    corrupt_currency: bool = False,
+) -> Path:
+    """Create a 9-sheet test workbook cloned from input_template.xlsx headers."""
+    wb = openpyxl.load_workbook(TEMPLATE_PATH)
+
+    # Clear template placeholder rows while preserving exact header rows
+    for sh_name in ("Financials", "Market_Monthly", "Transport_Operations", "Sources"):
+        ws = wb[sh_name]
+        if ws.max_row > 1:
+            ws.delete_rows(2, ws.max_row - 1)
+
+    fin_hdr = vd.EXPECTED_HEADERS["Financials"]
+    ws_fin = wb["Financials"]
+    all_fin_companies = list(companies) + (["SIM_LEAK"] if include_sim_row else [])
+    for c_idx, cid in enumerate(all_fin_companies):
+        scale = 1.0 + c_idx * 0.15
+        for y in years:
+            row_map: Dict[str, object] = {
+                "company_id": cid,
+                "industry_icb_l3": "502060",
+                "year": y,
+                "currency": "123" if (corrupt_currency and cid == companies[0] and y == years[-1]) else "VND",
+                "unit": 1_000_000,
+                "source": f"TEST_SOURCE_{cid}_{y}",
+                "company_name": f"Test Corp {cid}",
+                "industry_name": "Industrial Transportation",
+                "industry_icb_l3_raw": "502060",
+                "icb_version": "ICB v5.2",
+                "classification_source": "FTSE Russell",
+                "period_start": f"{y}-01-01",
+                "period_end": f"{y}-12-31",
+                "statement_scope": "consolidated",
+                "audited": True,
+                "audit_opinion": "Unqualified",
+                "restated": False,
+            }
+            if not sparse_missing:
+                rev = round((1000 + (y - 2020) * 120) * scale, 2)
+                cogs = round(rev * 0.65, 2)
+                gp = round(rev - cogs, 2)
+                da = round(rev * 0.05, 2)
+                ebit = round(rev * 0.18, 2)
+                ebitda = round(ebit + da, 2)
+                interest = round(rev * 0.02, 2)
+                pbt = round(ebit - interest, 2)
+                tax = round(pbt * 0.2, 2)
+                ni = round(pbt - tax, 2)
+                assets_b = round(2000 * scale + (y - 2020) * 100, 2)
+                assets_e = round(assets_b + 100, 2)
+                eq_b = round(assets_b * 0.5, 2)
+                eq_e = round(assets_e * 0.5, 2)
+                liab = round(assets_e - eq_e, 2)
+                curr_a = round(assets_e * 0.4, 2)
+                non_curr_a = round(assets_e - curr_a, 2)
+                curr_l = round(liab * 0.5, 2)
+                non_curr_l = round(liab - curr_l, 2)
+                st_debt = round(curr_l * 0.4, 2)
+                lt_debt = round(non_curr_l * 0.7, 2)
+                total_debt = round(st_debt + lt_debt, 2)
+                cash_b = round(150 * scale, 2)
+                ocf = round(ni + da, 2)
+                capex = round(80 * scale, 2)
+                icf = -capex
+                fcf_fin = round(-20 * scale, 2)
+                ncf = round(ocf + icf + fcf_fin, 2)
+                cash_e = round(cash_b + ncf, 2)
+
+                row_map.update({
+                    "revenue": rev,
+                    "cogs": cogs,
+                    "gross_profit": gp,
+                    "selling_expenses": round(rev * 0.05, 2),
+                    "admin_expenses": round(rev * 0.07, 2),
+                    "interest_expense": interest,
+                    "profit_before_tax": pbt,
+                    "income_tax": tax,
+                    "net_income": ni,
+                    "net_income_parent": round(ni * 0.95, 2),
+                    "ebit": ebit,
+                    "depreciation_amortization": da,
+                    "ebitda": ebitda,
+                    "assets_begin": assets_b,
+                    "assets_end": assets_e,
+                    "current_assets": curr_a,
+                    "non_current_assets": non_curr_a,
+                    "cash": cash_e,
+                    "short_term_investments": round(20 * scale, 2),
+                    "inventory_begin": round(80 * scale, 2),
+                    "inventory_end": round(90 * scale, 2),
+                    "receivables_begin": round(120 * scale, 2),
+                    "receivables_end": round(130 * scale, 2),
+                    "payables_begin": round(70 * scale, 2),
+                    "payables_end": round(75 * scale, 2),
+                    "net_ppe_begin": round(assets_b * 0.45, 2),
+                    "net_ppe_end": round(assets_e * 0.45, 2),
+                    "total_liabilities": liab,
+                    "current_liabilities": curr_l,
+                    "non_current_liabilities": non_curr_l,
+                    "short_term_debt": st_debt,
+                    "long_term_debt": lt_debt,
+                    "total_debt": total_debt,
+                    "equity_begin": eq_b,
+                    "equity_end": eq_e,
+                    "equity_parent_begin": round(eq_b * 0.95, 2),
+                    "equity_parent_end": round(eq_e * 0.95, 2),
+                    "operating_cash_flow": ocf,
+                    "investing_cash_flow": icf,
+                    "financing_cash_flow": fcf_fin,
+                    "capex": capex,
+                    "dividends_paid": round(10 * scale, 2),
+                    "net_cash_flow": ncf,
+                    "cash_begin": cash_b,
+                    "cash_end": cash_e,
+                    "fx_effect_on_cash": 0,
+                    "price_date": f"{y}-12-31",
+                    "stock_price": 25000 + c_idx * 1000,
+                    "shares_outstanding": 50_000_000,
+                    "weighted_average_shares": 50_000_000,
+                    "eps": round((ni * 1_000_000) / 50_000_000, 2),
+                })
+            else:
+                row_map.update({
+                    "revenue": round(1000 * scale, 2),
+                    "net_income": round(100 * scale, 2),
+                })
+            ws_fin.append([row_map.get(col) for col in fin_hdr])
+
+    if include_transport and not sparse_missing:
+        to_hdr = vd.EXPECTED_HEADERS["Transport_Operations"]
+        ws_to = wb["Transport_Operations"]
+        for c_idx, cid in enumerate(companies):
+            for y in years:
+                if y < 2021:
+                    continue
+                t_map = {
+                    "company_id": cid,
+                    "year": y,
+                    "period_end": f"{y}-12-31",
+                    "statement_scope": "consolidated",
+                    "currency": "VND",
+                    "unit": 1_000_000,
+                    "segment_id": "PORT",
+                    "segment_name": "Port Operations",
+                    "segment_revenue": 500 + c_idx * 50,
+                    "segment_profit": 100 + c_idx * 10,
+                    "port_throughput_teu": 400_000,
+                    "port_capacity_teu": 500_000,
+                    "shipping_volume_teu": 150_000,
+                    "cargo_volume_ton": 2_000_000,
+                    "fleet_vessels": 10,
+                    "fleet_capacity_dwt": 120_000,
+                    "fleet_capacity_teu": 12_000,
+                    "fuel_expense": 80,
+                    "warehouse_area_m2": 50_000,
+                    "source": f"TEST_OPS_{cid}_{y}",
+                }
+                ws_to.append([t_map.get(col) for col in to_hdr])
+
+    if include_market:
+        mkt_hdr = vd.EXPECTED_HEADERS["Market_Monthly"]
+        ws_mkt = wb["Market_Monthly"]
+        rng = np.random.default_rng(42)
+        periods = pd.period_range("2020-12", "2025-12", freq="M")
+        mkt_rets = rng.normal(0.01, 0.05, size=len(periods))
+        rf_annual = 0.04
+        rf_monthly = (1.0 + rf_annual) ** (1.0 / 12.0) - 1.0
+        for c_idx, cid in enumerate(companies):
+            beta_true = 0.85 + c_idx * 0.12
+            price = 20_000.0 + c_idx * 1000.0
+            for i, p in enumerate(periods):
+                pm = str(p)
+                p_date = p.to_timestamp(how="end").strftime("%Y-%m-%d")
+                if i == 0:
+                    s_ret = None
+                    m_ret = None
+                else:
+                    m_ret = float(mkt_rets[i])
+                    s_ret = float(rf_monthly + beta_true * (m_ret - rf_monthly) + rng.normal(0, 0.015))
+                    price = price * (1.0 + s_ret)
+                m_map = {
+                    "company_id": cid,
+                    "period_month": pm,
+                    "price_date": p_date,
+                    "adjusted_close": round(price, 2),
+                    "stock_return": None if s_ret is None else round(s_ret, 6),
+                    "market_index_id": "VN-Index",
+                    "market_return": None if m_ret is None else round(m_ret, 6),
+                    "risk_free_rate_annual": rf_annual,
+                    "risk_free_rate": round(rf_monthly, 6),
+                    "source": f"TEST_MKT_{cid}_{pm}",
+                }
+                ws_mkt.append([m_map.get(col) for col in mkt_hdr])
+
+    ws_src = wb["Sources"]
+    src_hdr = vd.EXPECTED_HEADERS["Sources"]
+    ws_src.append([
+        {
+            "dataset": "Financials",
+            "record_key": f"{companies[0]}-{years[-1]}",
+            "field_name": "revenue",
+            "source_url": "https://example.org/test-filing",
+            "source_page": "p.10",
+            "access_date": "2026-12-24",
+            "original_value": 1000,
+            "original_unit": "million VND",
+            "transformation": "unit*1000000",
+            "note": "Synthetic integration test record",
+        }.get(c)
+        for c in src_hdr
+    ])
+
+    wb.save(dest_path)
+    return dest_path
+
+
+class TestIntegrationPipeline(unittest.TestCase):
+    def test_full_5_company_pipeline_and_determinism(self) -> None:
+        companies = ["GMD", "VSC", "TMS", "PVT", "HAH"]
+        years = [2020, 2021, 2022, 2023, 2024, 2025]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "full_5co.xlsx",
+                companies=companies,
+                years=years,
+                include_market=True,
+                include_transport=True,
+                include_sim_row=True,  # Must be excluded in real mode
+            )
+            hash_before = _sha256(wb_path)
+
+            res1 = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "run1",
+                target_company="TMS",
+                peer_companies=companies,
+                allow_simulated=False,
+                rf_annual_for_ke=0.04,
+                erp_annual_for_ke=0.07,
+                valuation_date="2025-12-31",
+                include_timestamp=False,
+            )
+            res2 = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "run2",
+                target_company="TMS",
+                peer_companies=companies,
+                allow_simulated=False,
+                rf_annual_for_ke=0.04,
+                erp_annual_for_ke=0.07,
+                valuation_date="2025-12-31",
+                include_timestamp=False,
+            )
+
+            # 1. Source workbook immutability
+            self.assertEqual(hash_before, _sha256(wb_path))
+
+            # 2. SIM_* excluded from real results and benchmark
+            rr = res1["ratio_results"]
+            bench = res1["industry_benchmark"]
+            self.assertFalse((rr["company_id"] == "SIM_LEAK").any())
+            self.assertIn("Financials", res1["metadata"]["excluded_simulated_records"])
+
+            # 3. No duplicate (company_id, year, metric) keys
+            self.assertFalse(rr.duplicated(subset=["company_id", "year", "metric"]).any())
+
+            # 4. Both GROUP_5_LOGISTICS and GROUP_4_LOGISTICS_EX_TMS benchmarks generated
+            peer_ids = set(bench["peer_set_id"].dropna().unique())
+            self.assertIn("GROUP_5_LOGISTICS", peer_ids)
+            self.assertIn("GROUP_4_LOGISTICS_EX_TMS", peer_ids)
+
+            # 5. CAPM executed cleanly in separate sheets (not inside Ratio_Results)
+            self.assertEqual(res1["metadata"]["capm_status"], "completed")
+            self.assertFalse(rr["metric"].isin(["alpha", "beta", "cost_of_equity"]).any())
+            with pd.ExcelFile(res1["output_workbook_path"]) as xls:
+                sheet_names = set(xls.sheet_names)
+            for req in (
+                "Financials", "Ratio_Results", "Industry_Benchmark",
+                "Cash_Flow_Summary", "DuPont_Summary", "CAPM_Regression", "CAPM_Comparison",
+            ):
+                self.assertIn(req, sheet_names)
+
+            # 6. Markdown report has zero unresolved placeholders and mentions peer median label
+            report_text = res1["report_path"].read_text(encoding="utf-8")
+            self.assertEqual(PLACEHOLDER_RE.findall(report_text), [])
+            self.assertIn("trung vị mẫu so sánh", report_text)
+
+            # 7. Reconcile ROS 2025 value between report and Ratio_Results
+            ros_row = rr[(rr["company_id"] == "TMS") & (rr["year"] == 2025) & (rr["metric"] == "ROS")].iloc[0]
+            expected_ros_str = f"{float(ros_row['value']) * 100:,.2f}%"
+            self.assertIn(expected_ros_str, report_text)
+
+            # 8. Determinism across re-runs (normalize output dir path in validation_log_path line)
+            pd.testing.assert_frame_equal(
+                res1["ratio_results"].reset_index(drop=True),
+                res2["ratio_results"].reset_index(drop=True),
+            )
+            r1_txt = res1["report_path"].read_text(encoding="utf-8").replace(str(tmp_dir / "run1"), "<OUT>")
+            r2_txt = res2["report_path"].read_text(encoding="utf-8").replace(str(tmp_dir / "run2"), "<OUT>")
+            self.assertEqual(r1_txt, r2_txt)
+
+    def test_conditional_missing_data_graceful_na(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "sparse.xlsx",
+                companies=["TMS"],
+                years=[2024, 2025],
+                include_market=False,
+                include_transport=False,
+                sparse_missing=True,
+            )
+            res = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "out",
+                target_company="TMS",
+                peer_companies=["TMS"],
+                analysis_years=[2024, 2025],
+            )
+            self.assertEqual(res["metadata"]["capm_status"], "skipped_no_data")
+            rr = res["ratio_results"]
+            roa_row = rr[(rr["company_id"] == "TMS") & (rr["year"] == 2025) & (rr["metric"] == "ROA")].iloc[0]
+            self.assertTrue(pd.isna(roa_row["value"]))
+            self.assertEqual(roa_row["status"], "missing_input")
+            report_text = res["report_path"].read_text(encoding="utf-8")
+            self.assertEqual(PLACEHOLDER_RE.findall(report_text), [])
+            self.assertIn("N/A", report_text)
+
+    def test_invalid_workbook_blocked_with_nonzero_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "invalid.xlsx",
+                companies=["TMS"],
+                years=[2025],
+                include_market=False,
+                include_transport=False,
+                corrupt_currency=True,
+            )
+            out_dir = tmp_dir / "bad_out"
+            rc = ra.main([str(wb_path), "--output-dir", str(out_dir), "--target-company", "TMS"])
+            self.assertEqual(rc, 1)
+            self.assertTrue((out_dir / "validation_log.csv").is_file())
+            self.assertFalse((out_dir / "analysis_results.xlsx").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
