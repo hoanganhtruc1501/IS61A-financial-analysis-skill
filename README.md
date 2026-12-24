@@ -70,6 +70,7 @@ python financial-analysis-skill/scripts/validate_data.py <input.xlsx> --mode dat
 ```bash
 python financial-analysis-skill/scripts/run_analysis.py <input.xlsx> --output-dir outputs/analysis_run --target-company TMS
 ```
+*Lưu ý chế độ dữ liệu:* `--data-mode auto` (mặc định) tự nhận diện dữ liệu mô phỏng kể cả khi dùng mã cổ phiếu thật; `--data-mode real` sẽ từ chối và dừng với mã thoát `1` nếu phát hiện dấu hiệu mô phỏng/giả lập (`failed_simulated_in_real_mode`); dùng `--data-mode simulated` khi chạy workbook kiểm thử/demo.
 
 Chạy thử với workbook kiểm thử chuẩn 9 sheet (ví dụ tạo từ `tests/test_integration_pipeline.py`):
 ```bash

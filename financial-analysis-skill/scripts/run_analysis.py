@@ -163,29 +163,16 @@ def _filter_simulated_sources(
     return sources_df[~mask].copy().reset_index(drop=True), removed
 
 
-def _detect_simulated_dataset(
+def _detect_simulated_indicators(
     input_path: Path,
     fin_df: pd.DataFrame,
     to_df: pd.DataFrame,
     mkt_df: pd.DataFrame,
     sources_df: pd.DataFrame,
-    allow_simulated: bool,
-    data_mode: str,
-) -> Tuple[bool, List[str]]:
-    """Detect whether the workbook contains simulated/synthetic/demo data."""
-    mode = str(data_mode or "auto").strip().lower()
+) -> List[str]:
+    """Always scan workbook metadata and content for simulated/synthetic/demo markers."""
     reasons: List[str] = []
 
-    if mode == "simulated":
-        reasons.append("data_mode=simulated được truyền rõ ràng")
-        return True, reasons
-    if allow_simulated:
-        reasons.append("allow_simulated=True (chế độ mô phỏng/demo)")
-        return True, reasons
-    if mode == "real":
-        return False, []
-
-    # Auto-detection heuristics (covers real tickers carrying synthetic/test data)
     fname_lower = input_path.name.lower()
     for token in ("synthetic", "sample", "demo", "mock", "sim_", "test_"):
         if token in fname_lower:
@@ -210,6 +197,7 @@ def _detect_simulated_dataset(
         "synthetic",
         "mô phỏng",
         "giả định",
+        "test corp",
     )
 
     def _scan_col(df: pd.DataFrame, col: str, label: str) -> None:
@@ -231,7 +219,32 @@ def _detect_simulated_dataset(
     _scan_col(sources_df, "source_url", "Sources")
     _scan_col(sources_df, "note", "Sources")
 
-    return bool(reasons), reasons
+    return reasons
+
+
+def _resolve_data_classification(
+    input_path: Path,
+    fin_df: pd.DataFrame,
+    to_df: pd.DataFrame,
+    mkt_df: pd.DataFrame,
+    sources_df: pd.DataFrame,
+    allow_simulated: bool,
+    data_mode: str,
+) -> Tuple[bool, List[str]]:
+    """Determine simulated status and reasons; NEVER ignore synthetic indicators in real mode."""
+    mode = str(data_mode or "auto").strip().lower()
+    detected = _detect_simulated_indicators(input_path, fin_df, to_df, mkt_df, sources_df)
+
+    if mode == "simulated":
+        reasons = ["data_mode=simulated được truyền rõ ràng"] + detected
+        return True, reasons
+    if allow_simulated:
+        reasons = ["allow_simulated=True (chế độ mô phỏng/demo)"] + detected
+        return True, reasons
+    if mode == "real":
+        # Strict check: return detected reasons so caller can reject simulated workbooks
+        return bool(detected), detected
+    return bool(detected), detected
 
 
 def _has_non_blank_market_data(df: Optional[pd.DataFrame]) -> bool:
@@ -442,7 +455,7 @@ def run_pipeline(
     warnings = validation.warnings
 
     metadata: Dict[str, Any] = {
-        "pipeline_version": "1.0.1",
+        "pipeline_version": "1.0.2",
         "source_workbook": str(input_path),
         "source_workbook_sha256": input_sha256,
         "source_commit_sha": commit_sha,
@@ -491,7 +504,7 @@ def run_pipeline(
         if ex_src:
             excluded_sim["Sources"] = ex_src
 
-    is_sim_dataset, sim_reasons = _detect_simulated_dataset(
+    is_sim_dataset, sim_reasons = _resolve_data_classification(
         input_path=input_path,
         fin_df=fin_df,
         to_df=to_df,
@@ -514,6 +527,14 @@ def run_pipeline(
     metadata["rows_transport_ops"] = int(len(to_df))
     metadata["rows_market_monthly"] = int(len(mkt_df))
     metadata["rows_sources"] = int(len(sources_df))
+
+    if data_mode_norm == "real" and is_sim_dataset:
+        metadata["pipeline_status"] = "failed_simulated_in_real_mode"
+        metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        raise PipelineError(
+            "Refusing to run in --data-mode real on simulated/synthetic workbook "
+            f"({'; '.join(sim_reasons)}). Re-run with --data-mode simulated for testing/demo."
+        )
 
     if fin_df.empty and to_df.empty:
         metadata["pipeline_status"] = "failed_no_real_data"
@@ -618,7 +639,7 @@ def run_pipeline(
             by=["company_id", "year", "metric"], kind="mergesort"
         ).reset_index(drop=True)
 
-    # Step 8: Industry / peer benchmark
+    # Step 8: Industry / peer benchmark (never mix simulated data into real benchmark)
     is_standard_group5 = (
         not is_sim_dataset
         and set(peers_tuple) == set(DEFAULT_GROUP_5_TICKERS)
@@ -642,7 +663,7 @@ def run_pipeline(
             inclusive=True,
             financials_df=fin_df,
         )
-        metadata["benchmark_mode"] = "single_peer_set"
+        metadata["benchmark_mode"] = "simulated_peer_set" if is_sim_dataset else "single_peer_set"
 
     if not ratio_results_df.empty:
         ratio_results_df = ratio_results_df.sort_values(

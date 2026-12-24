@@ -2,6 +2,16 @@
 
 Tất cả các thay đổi đáng chú ý của dự án **IS61A — Financial Analysis Skill** được ghi nhận tại đây.
 
+## [1.0.2] - 2026-12-24 (branch: `work/integration-skill`, PR #21 final fixes)
+
+### Fixed
+- **Chặn nghiêm ngặt dữ liệu mô phỏng ở chế độ `--data-mode real` (#1):** Refactor `_detect_simulated_indicators(...)` chạy trên mọi chế độ; từ chối thực thi (mã thoát `1`, `failed_simulated_in_real_mode`) nếu workbook có dấu hiệu mô phỏng/giả lập ngay cả khi dùng mã cổ phiếu thật (ví dụ `synthetic_5co_demo.xlsx`). Không đưa dữ liệu mô phỏng vào benchmark thực tế (`benchmark_mode = "simulated_peer_set"`).
+- **Đồng bộ động giai đoạn phân tích & tách biệt kỳ CAPM (#2):** Cập nhật `assets/report_template.md` và `generate_report.py` dùng placeholder động `{{analysis_period}}`, `{{support_year}}`, `{{data_span}}`, `{{latest_year}}`, `{{base_year}}`, `{{roadmap_period}}`, `{{capm_anchor_month}}`; loại bỏ mốc năm cố định `2025` / `2021–2025` / `2026–2030` khi chạy giai đoạn tùy chỉnh (ví dụ `2023–2024`, năm gốc `2023`).
+- **Đồng bộ lại toàn bộ `outputs/sample_run/` (#3):** Tái tạo `analysis_results.xlsx`, `analysis_report.md`, `validation_log.csv` và `run_metadata.json` khớp commit nguồn, phiên bản `1.0.2`, SHA-256 và nhãn dữ liệu mô phỏng.
+
+### Added
+- Bổ sung 3 bài kiểm thử hồi quy mới trong `tests/test_integration_pipeline.py` (tổng 52 test): từ chối `synthetic_5co_demo.xlsx` ở `--data-mode real`, kiểm tra cả 3 chế độ `auto`/`real`/`simulated` không lọt vào benchmark thật, và kiểm tra giai đoạn tùy chỉnh `2023–2024` (năm gốc `2023`) tách biệt kỳ CAPM.
+
 ## [1.0.1] - 2026-12-24 (branch: `work/integration-skill`, PR #21 review fixes)
 
 ### Fixed

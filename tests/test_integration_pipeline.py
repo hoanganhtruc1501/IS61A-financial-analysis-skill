@@ -57,6 +57,7 @@ def _build_full_test_workbook(
     include_sim_row: bool = False,
     sparse_missing: bool = False,
     corrupt_currency: bool = False,
+    realistic_metadata: bool = False,
 ) -> Path:
     """Create a 9-sheet test workbook cloned from input_template.xlsx headers."""
     wb = openpyxl.load_workbook(TEMPLATE_PATH)
@@ -73,14 +74,16 @@ def _build_full_test_workbook(
     for c_idx, cid in enumerate(all_fin_companies):
         scale = 1.0 + c_idx * 0.15
         for y in years:
+            src_label = f"BCTC_KT_{cid}_{y}" if realistic_metadata else f"TEST_SOURCE_{cid}_{y}"
+            comp_label = f"CTCP {cid}" if realistic_metadata else f"Test Corp {cid}"
             row_map: Dict[str, object] = {
                 "company_id": cid,
                 "industry_icb_l3": "502060",
                 "year": y,
                 "currency": "123" if (corrupt_currency and cid == companies[0] and y == years[-1]) else "VND",
                 "unit": 1_000_000,
-                "source": f"TEST_SOURCE_{cid}_{y}",
-                "company_name": f"Test Corp {cid}",
+                "source": src_label,
+                "company_name": comp_label,
                 "industry_name": "Industrial Transportation",
                 "industry_icb_l3_raw": "502060",
                 "icb_version": "ICB v5.2",
@@ -210,7 +213,7 @@ def _build_full_test_workbook(
                     "fleet_capacity_teu": 12_000,
                     "fuel_expense": 80,
                     "warehouse_area_m2": 50_000,
-                    "source": f"TEST_OPS_{cid}_{y}",
+                    "source": f"BCTN_OPS_{cid}_{y}" if realistic_metadata else f"TEST_OPS_{cid}_{y}",
                 }
                 ws_to.append([t_map.get(col) for col in to_hdr])
 
@@ -245,7 +248,7 @@ def _build_full_test_workbook(
                     "market_return": None if m_ret is None else round(m_ret, 6),
                     "risk_free_rate_annual": rf_annual,
                     "risk_free_rate": round(rf_monthly, 6),
-                    "source": f"TEST_MKT_{cid}_{pm}",
+                    "source": f"HOSE_MKT_{cid}_{pm}" if realistic_metadata else f"TEST_MKT_{cid}_{pm}",
                 }
                 ws_mkt.append([m_map.get(col) for col in mkt_hdr])
 
@@ -256,13 +259,13 @@ def _build_full_test_workbook(
             "dataset": "Financials",
             "record_key": f"{companies[0]}-{years[-1]}",
             "field_name": "revenue",
-            "source_url": "https://example.org/test-filing",
+            "source_url": "https://transimex.com.vn/bctc" if realistic_metadata else "https://example.org/test-filing",
             "source_page": "p.10",
             "access_date": "2026-12-24",
             "original_value": 1000,
             "original_unit": "million VND",
             "transformation": "unit*1000000",
-            "note": "Synthetic integration test record",
+            "note": "BCTC kiểm toán" if realistic_metadata else "Synthetic integration test record",
         }.get(c)
         for c in src_hdr
     ])
@@ -565,12 +568,13 @@ class TestIntegrationPipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             wb_path = _build_full_test_workbook(
-                tmp_dir / "sim_strip.xlsx",
+                tmp_dir / "audited_real_2024_2025.xlsx",
                 companies=["TMS", "GMD"],
                 years=[2024, 2025],
                 include_market=False,
                 include_transport=True,
                 include_sim_row=True,
+                realistic_metadata=True,
             )
             res = ra.run_pipeline(
                 wb_path,
@@ -639,6 +643,105 @@ class TestIntegrationPipeline(unittest.TestCase):
             self.assertFalse((out_dir / "analysis_report.md").exists())
             meta = pd.read_json(out_dir / "run_metadata.json", typ="series")
             self.assertEqual(meta["pipeline_status"], "failed_target_not_found")
+
+    def test_real_mode_rejects_synthetic_5co_demo_workbook(self) -> None:
+        demo_wb = REPO_ROOT / "outputs" / "sample_run" / "synthetic_5co_demo.xlsx"
+        self.assertTrue(demo_wb.is_file(), f"Missing fixture workbook: {demo_wb}")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "real_reject"
+            rc = ra.main([
+                str(demo_wb),
+                "--output-dir", str(out_dir),
+                "--target-company", "TMS",
+                "--data-mode", "real",
+            ])
+            self.assertEqual(rc, 1)
+            self.assertFalse((out_dir / "analysis_results.xlsx").exists())
+            self.assertFalse((out_dir / "analysis_report.md").exists())
+            meta = pd.read_json(out_dir / "run_metadata.json", typ="series")
+            self.assertEqual(meta["pipeline_status"], "failed_simulated_in_real_mode")
+            self.assertTrue(bool(meta["is_simulated_dataset"]))
+
+    def test_data_modes_auto_real_simulated_and_no_sim_in_real_benchmark(self) -> None:
+        companies = ["GMD", "VSC", "TMS", "PVT", "HAH"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Synthetic workbook with real tickers: auto & simulated mark as simulated, never real benchmark
+            wb_syn = _build_full_test_workbook(
+                tmp_dir / "synthetic_real_tickers.xlsx",
+                companies=companies,
+                years=[2020, 2021, 2022, 2023, 2024, 2025],
+                include_market=False,
+                include_transport=False,
+                realistic_metadata=False,
+            )
+            res_auto = ra.run_pipeline(
+                wb_syn, tmp_dir / "auto", target_company="TMS", peer_companies=companies, data_mode="auto"
+            )
+            self.assertTrue(res_auto["metadata"]["is_simulated_dataset"])
+            self.assertEqual(res_auto["metadata"]["benchmark_mode"], "simulated_peer_set")
+
+            res_sim = ra.run_pipeline(
+                wb_syn, tmp_dir / "sim", target_company="TMS", peer_companies=companies, data_mode="simulated"
+            )
+            self.assertTrue(res_sim["metadata"]["is_simulated_dataset"])
+            self.assertEqual(res_sim["metadata"]["benchmark_mode"], "simulated_peer_set")
+
+            with self.assertRaises(ra.PipelineError):
+                ra.run_pipeline(
+                    wb_syn, tmp_dir / "real_fail", target_company="TMS", peer_companies=companies, data_mode="real"
+                )
+
+            # Realistic metadata workbook succeeds in real mode and runs group5_vs_group4
+            wb_real = _build_full_test_workbook(
+                tmp_dir / "audited_group5_2021_2025.xlsx",
+                companies=companies,
+                years=[2020, 2021, 2022, 2023, 2024, 2025],
+                include_market=False,
+                include_transport=False,
+                realistic_metadata=True,
+            )
+            res_real = ra.run_pipeline(
+                wb_real, tmp_dir / "real_ok", target_company="TMS", peer_companies=companies, data_mode="real"
+            )
+            self.assertFalse(res_real["metadata"]["is_simulated_dataset"])
+            self.assertEqual(res_real["metadata"]["benchmark_mode"], "group5_vs_group4")
+
+    def test_custom_period_2023_2024_base_2023_and_capm_separation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "period_23_24.xlsx",
+                companies=["TMS", "GMD"],
+                years=[2022, 2023, 2024],
+                include_market=True,
+                include_transport=False,
+            )
+            res = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "out",
+                target_company="TMS",
+                peer_companies=["TMS", "GMD"],
+                analysis_years=[2023, 2024],
+                base_year=2023,
+                data_mode="simulated",
+            )
+            rep = res["report_path"].read_text(encoding="utf-8")
+            self.assertEqual(PLACEHOLDER_RE.findall(rep), [])
+            # Financial period, support year, base year, and roadmap synced to 2023-2024
+            self.assertIn("`2023–2024`", rep)
+            self.assertIn("năm hỗ trợ tài chính: `2022`", rep)
+            self.assertIn("Chỉ tiêu tóm tắt (2024)", rep)
+            self.assertIn("Hệ thống chỉ tiêu tài chính (2023–2024)", rep)
+            self.assertIn("năm gốc `2023 = 100` điểm", rep)
+            self.assertIn("`value` (2024)", rep)
+            self.assertIn("Đề xuất giải pháp và lộ trình (2025–2029)", rep)
+            # No stray default 2021-2025 period headings
+            self.assertNotIn("2021–2025", rep)
+            self.assertNotIn("Chỉ tiêu tóm tắt (2025)", rep)
+            # CAPM estimation period remains cleanly separated
+            self.assertIn("2021-01` – `2025-12`", rep)
+            self.assertIn("mốc giá `2020-12`", rep)
 
 
 if __name__ == "__main__":

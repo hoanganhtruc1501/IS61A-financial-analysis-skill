@@ -32,7 +32,7 @@ Mọi lệnh chạy từ thư mục gốc repository `IS61A-financial-analysis-s
    ```bash
    python financial-analysis-skill/scripts/run_analysis.py <input.xlsx> --output-dir outputs/analysis_run --target-company TMS
    ```
-   *Tùy chọn phổ biến:* `--peers GMD,VSC,TMS,PVT,HAH`, `--years 2021-2025`, `--base-year 2021`, `--display-unit "triệu VND"`, `--data-mode auto|real|simulated` *(mặc định `auto` tự phát hiện dấu hiệu mô phỏng ngay cả khi dùng mã cổ phiếu thật)*, `--skip-capm`, `--rf-annual <dec>`, `--erp-annual <dec>`, `--valuation-date YYYY-MM-DD`, `--allow-simulated` *(chỉ dùng cho workbook kiểm thử `SIM_*`)*.
+   *Tùy chọn phổ biến:* `--peers GMD,VSC,TMS,PVT,HAH`, `--years 2021-2025`, `--base-year 2021`, `--display-unit "triệu VND"`, `--data-mode auto|real|simulated` *(mặc định `auto` tự phát hiện dấu hiệu mô phỏng ngay cả khi dùng mã cổ phiếu thật; `--data-mode real` sẽ **dừng và trả mã thoát `1`** nếu phát hiện workbook mô phỏng/giả lập)*, `--skip-capm`, `--rf-annual <dec>`, `--erp-annual <dec>`, `--valuation-date YYYY-MM-DD`, `--allow-simulated` *(chỉ dùng cho workbook kiểm thử `SIM_*`)*.
    *Lưu ý:* Pipeline kiểm tra sự tồn tại của `--target-company` trước khi tính toán; nếu không có trong dữ liệu đầu vào hợp lệ sẽ dừng với mã thoát `1` (`failed_target_not_found`).
 3. **Sinh lại báo cáo Markdown độc lập từ workbook kết quả (không làm mất CAPM / Validation_Log / Metadata):**
    ```bash

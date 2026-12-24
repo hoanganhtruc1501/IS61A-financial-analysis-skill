@@ -416,13 +416,24 @@ def _build_metric_appendix(
     return "\n".join(lines) + "\n"
 
 
+def _previous_month(period_month: str) -> str:
+    """Return YYYY-MM immediately before period_month, or 'N/A' if invalid."""
+    m = re.match(r"^(\d{4})-(0[1-9]|1[0-2])$", str(period_month or "").strip())
+    if not m:
+        return "N/A"
+    y, mo = int(m.group(1)), int(m.group(2))
+    if mo == 1:
+        return f"{y - 1}-12"
+    return f"{y}-{mo - 1:02d}"
+
+
 def _adapt_template_years(
     template_text: str,
     years: Sequence[int],
     base_year: int,
     latest_year: int,
 ) -> str:
-    """Adapt hardcoded default year labels (2021–2025, 2025, 2021 = 100) to the actual config."""
+    """Adapt default period labels and rebuild dynamic year columns/rows for any analysis window."""
     years_sorted = sorted({int(y) for y in years})
     if not years_sorted:
         return template_text
@@ -430,14 +441,12 @@ def _adapt_template_years(
     period_label = f"{start_year}–{latest_year}" if start_year != latest_year else str(latest_year)
 
     text = template_text
-    # Update period labels in headings and intro
+    # Backwards compatibility for custom templates containing legacy hardcoded years
     text = text.replace("giai đoạn 2021–2025", f"giai đoạn {period_label}")
     text = text.replace("`2021–2025`", f"`{period_label}`")
     text = text.replace("(2021–2025)", f"({period_label})")
-    # Update summary & benchmark year headers
     text = text.replace("Chỉ tiêu tóm tắt (2025)", f"Chỉ tiêu tóm tắt ({latest_year})")
     text = text.replace("`value` (2025)", f"`value` ({latest_year})")
-    # Update base year for horizontal analysis
     text = text.replace("năm gốc `2021 = 100` điểm", f"năm gốc `{base_year} = 100` điểm")
     text = text.replace("năm gốc `2021 = 100`", f"năm gốc `{base_year} = 100`")
 
@@ -564,6 +573,12 @@ def generate_full_report(
             return rec, "N/A", st, warn
         return rec, _fmt_value_by_unit(rec.get("value"), rec.get("unit"), display_unit), st, warn
 
+    start_year = years[0]
+    support_year = start_year - 1
+    analysis_period = f"{start_year}–{latest_year}" if start_year != latest_year else str(latest_year)
+    data_span = f"{support_year}–{latest_year}"
+    roadmap_period = f"{latest_year + 1}–{latest_year + 5}"
+
     # Precompute context dictionary for every placeholder in report_template.md
     ctx: Dict[str, Any] = {
         "company_id": company_id,
@@ -581,6 +596,13 @@ def generate_full_report(
         "restated": g("restated"),
         "currency": g("currency", "VND"),
         "display_unit": display_unit,
+        "analysis_period": analysis_period,
+        "support_year": str(support_year),
+        "data_span": data_span,
+        "latest_year": str(latest_year),
+        "base_year": str(base_year),
+        "roadmap_period": roadmap_period,
+        "capm_anchor_month": "N/A",
         "run_timestamp": _fmt_str(meta.get("run_timestamp")),
         "source_commit_sha": _fmt_str(meta.get("source_commit_sha")),
         "validator_status": f"{'PASS' if meta.get('validation_is_valid') else 'FAIL'} | {sim_banner}",
@@ -678,7 +700,7 @@ def generate_full_report(
         "check_headers_action": "Giữ nguyên cấu trúc mẫu chuẩn" if "HEADER_MISMATCH" not in issue_codes else "Sửa header trước khi chạy lại",
         "check_keys_status": "FAIL" if "DUPLICATE_KEY" in issue_codes else "PASS",
         "check_keys_detail": "Không có khóa trùng chặn phân tích" if "DUPLICATE_KEY" not in issue_codes else "Phát hiện khóa trùng",
-        "check_keys_action": "Đối chiếu phạm vi 2020–2025",
+        "check_keys_action": f"Đối chiếu phạm vi {data_span}",
         "check_scope_fx_status": "WARNING" if "FX_RATE_REQUIRED" in issue_codes or "MIXED_SCOPE" in issue_codes else "PASS",
         "check_scope_fx_detail": f"scope={g('statement_scope')}, currency={g('currency')}",
         "check_scope_fx_action": "Kiểm tra tỷ giá nếu dùng ngoại tệ; không trộn consolidated/separate",
@@ -840,20 +862,20 @@ def generate_full_report(
     # Section 9-11 static/conditional governance placeholders
     ctx.update({
         "sol_wc_action": "Rà soát chính sách tín dụng, thu hồi phải thu và vòng quay tồn kho theo phân khúc.",
-        "sol_wc_target": "Cần chốt mục tiêu định lượng sau khi xác minh đầy đủ BCTC thực tế 2021–2025.",
-        "sol_wc_timeline_owner": "2026–2027 / Khối Tài chính & Kinh doanh",
+        "sol_wc_target": f"Cần chốt mục tiêu định lượng sau khi xác minh đầy đủ BCTC thực tế {analysis_period}.",
+        "sol_wc_timeline_owner": f"{latest_year + 1}–{latest_year + 2} / Khối Tài chính & Kinh doanh",
         "sol_wc_risk_kpi": "KPI: DSO, DIO, DPO, CCC, ocf_to_net_income.",
         "sol_capex_action": "Đánh giá hiệu suất tài sản hiện hữu trước khi phê duyệt CAPEX mở rộng.",
         "sol_capex_target": "Đảm bảo FCF dương bền vững theo chu kỳ đầu tư.",
-        "sol_capex_timeline_owner": "2026–2030 / Ban Đầu tư & Vận hành",
+        "sol_capex_timeline_owner": f"{latest_year + 1}–{latest_year + 5} / Ban Đầu tư & Vận hành",
         "sol_capex_risk_kpi": "KPI: ATO, fixed_asset_turnover, FCF, capex_to_revenue.",
         "sol_debt_action": "Cân đối kỳ hạn nợ vay theo dòng tiền tạo ra và kiểm soát chi phí lãi vay.",
         "sol_debt_target": "Duy trì khả năng thanh toán ngắn hạn và interest_coverage an toàn.",
-        "sol_debt_timeline_owner": "2026–2028 / Giám đốc Tài chính (CFO)",
+        "sol_debt_timeline_owner": f"{latest_year + 1}–{latest_year + 3} / Giám đốc Tài chính (CFO)",
         "sol_debt_risk_kpi": "KPI: debt_to_equity, net_debt_to_ebitda, interest_coverage.",
         "sol_esg_action": "Theo dõi cường độ nhiên liệu, phát thải và tuân thủ chuẩn mực quản trị công bố thông tin.",
         "sol_esg_target": "Chuẩn hóa số liệu vận hành và nhiên liệu theo phân khúc.",
-        "sol_esg_timeline_owner": "2026–2030 / Khối Vận hành & ESG",
+        "sol_esg_timeline_owner": f"{latest_year + 1}–{latest_year + 5} / Khối Vận hành & ESG",
         "sol_esg_risk_kpi": "KPI: fuel_cost_ratio, mức độ đầy đủ dữ liệu Transport_Operations.",
         "data_limitations": (
             f"Cỡ mẫu so sánh {len(peer_companies) or 'N/A'} doanh nghiệp không đại diện toàn ngành; "
@@ -865,7 +887,7 @@ def generate_full_report(
         ),
         "ai_disclosure_ref": "Kê khai sử dụng AI theo quy định học phần IS61A (kiểm chứng lại toàn bộ số liệu gốc).",
         "primary_filings_list": "Xem sheet `Sources` trong workbook kết quả để truy vết chi tiết từng trường.",
-        "course_references": "IS61A — Tài liệu phân tích dữ liệu tài chính doanh nghiệp (2021–2025).",
+        "course_references": f"IS61A — Tài liệu phân tích dữ liệu tài chính doanh nghiệp ({analysis_period}).",
         "unresolved_issues_note": (
             "Cần xác nhận mã ICB L3 chính thức của giảng viên (502060 vs 2770) và hoàn tất nhập liệu "
             "BCTC thật đã kiểm toán cho 5 doanh nghiệp nếu đang chạy trên dữ liệu mẫu."
@@ -1216,6 +1238,10 @@ def _populate_capm_placeholders(
             ctx["beta_comparison_warning"] = "Đã so sánh trên tập tháng chung; không diễn giải beta là nhân quả"
     elif comp_df is not None and not comp_df.empty:
         ctx["beta_comparison_warning"] = "Đã so sánh trên tập tháng chung; không diễn giải beta là nhân quả"
+
+    # Derive CAPM anchor month from capm_start_month (separated from financial analysis_period)
+    if ctx["capm_start_month"] != "N/A":
+        ctx["capm_anchor_month"] = _previous_month(ctx["capm_start_month"])
 
 
 def _parse_metadata_value(key: str, val: Any) -> Any:
