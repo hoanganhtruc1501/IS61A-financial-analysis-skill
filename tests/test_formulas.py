@@ -620,11 +620,11 @@ def test_09_industry_specific_transport_ratios():
         ]
     )
     r = calculate_financial_ratios(pd.DataFrame(), transport_df=to_df)
-    pu = _get_metric(r, "port_utilization")
+    pu = _get_metric(r, "port_utilization__PORT")
     assert pu["status"] == STATUS_OK and math.isclose(float(pu["value"]), 1.2)
     assert "100%" in str(pu["warning"])
-    assert _get_metric(r, "fleet_dwt_per_vessel")["status"] == STATUS_INVALID_INPUT
-    assert _get_metric(r, "shipping_revenue_per_teu")["status"] == STATUS_NOT_APPLICABLE
+    assert _get_metric(r, "fleet_dwt_per_vessel__PORT")["status"] == STATUS_INVALID_INPUT
+    assert _get_metric(r, "shipping_revenue_per_teu__PORT")["status"] == STATUS_NOT_APPLICABLE
 
 
 # =============================================================================
@@ -1055,6 +1055,32 @@ def test_16_integration_with_industry_benchmark():
     assert int(roe_gmd["peer_count"]) == 3
     assert math.isclose(float(roe_gmd["industry_median"]), 0.20, rel_tol=1e-9)
     assert math.isclose(float(roe_gmd["gap"]), -0.04, abs_tol=1e-9)
+
+
+
+def test_17_transport_segment_keys_and_duplicates():
+    base = {"year": 2025, "statement_scope": "consolidated", "currency": "VND",
+            "unit": 1, "port_throughput_teu": 750, "port_capacity_teu": 1000,
+            "source": "SIM_TEST"}
+    rows = [dict(base, company_id="SIM_PORT", segment_id="PORT"),
+            dict(base, company_id="SIM_ALL", segment_id="ALL"),
+            dict(base, company_id="SIM_TOTAL", segment_id="TOTAL"),
+            dict(base, company_id="SIM_MULTI", segment_id="PORT"),
+            dict(base, company_id="SIM_MULTI", segment_id="ALL"),
+            dict(base, company_id="SIM_DUP", segment_id="ALL"),
+            dict(base, company_id="SIM_DUP", segment_id="TOTAL", port_throughput_teu=500)]
+    result = calculate_financial_ratios(pd.DataFrame(), transport_df=pd.DataFrame(rows))
+    assert not result.duplicated(["company_id", "year", "metric"]).any()
+    for cid, metric in [("SIM_PORT", "port_utilization__PORT"),
+                        ("SIM_ALL", "port_utilization"),
+                        ("SIM_TOTAL", "port_utilization"),
+                        ("SIM_MULTI", "port_utilization__PORT"),
+                        ("SIM_MULTI", "port_utilization")]:
+        r = _get_metric(result, metric, cid, 2025)
+        assert r["status"] == STATUS_OK and math.isclose(float(r["value"]), 0.75)
+    r = _get_metric(result, "port_utilization", "SIM_DUP", 2025)
+    assert r["status"] == STATUS_INVALID_INPUT and pd.isna(r["value"])
+    assert "benchmark_eligible=false" in r["source"]
 
 
 if __name__ == "__main__":
