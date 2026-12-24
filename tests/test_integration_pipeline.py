@@ -32,6 +32,7 @@ TEMPLATE_PATH = REPO_ROOT / "financial-analysis-skill" / "assets" / "input_templ
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import generate_report as gr  # noqa: E402
 import run_analysis as ra  # noqa: E402
 import validate_data as vd  # noqa: E402
 
@@ -265,6 +266,22 @@ def _build_full_test_workbook(
         }.get(c)
         for c in src_hdr
     ])
+    if include_sim_row:
+        ws_src.append([
+            {
+                "dataset": "Financials",
+                "record_key": f"SIM_LEAK-{years[-1]}",
+                "field_name": "revenue",
+                "source_url": "https://example.org/sim-filing",
+                "source_page": "p.1",
+                "access_date": "2026-12-24",
+                "original_value": 1000,
+                "original_unit": "million VND",
+                "transformation": "unit*1000000",
+                "note": "Simulated leak test record",
+            }.get(c)
+            for c in src_hdr
+        ])
 
     wb.save(dest_path)
     return dest_path
@@ -321,10 +338,9 @@ class TestIntegrationPipeline(unittest.TestCase):
             # 3. No duplicate (company_id, year, metric) keys
             self.assertFalse(rr.duplicated(subset=["company_id", "year", "metric"]).any())
 
-            # 4. Both GROUP_5_LOGISTICS and GROUP_4_LOGISTICS_EX_TMS benchmarks generated
-            peer_ids = set(bench["peer_set_id"].dropna().unique())
-            self.assertIn("GROUP_5_LOGISTICS", peer_ids)
-            self.assertIn("GROUP_4_LOGISTICS_EX_TMS", peer_ids)
+            # 4. Benchmark generated (synthetic test workbook is auto-detected as simulated -> single_peer_set)
+            self.assertTrue(res1["metadata"]["is_simulated_dataset"])
+            self.assertIn("GROUP_5_LOGISTICS", set(bench["peer_set_id"].dropna().unique()))
 
             # 5. CAPM executed cleanly in separate sheets (not inside Ratio_Results)
             self.assertEqual(res1["metadata"]["capm_status"], "completed")
@@ -399,6 +415,230 @@ class TestIntegrationPipeline(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertTrue((out_dir / "validation_log.csv").is_file())
             self.assertFalse((out_dir / "analysis_results.xlsx").exists())
+
+    def test_issue1_simulated_data_labeling_real_and_sim_tickers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Case A: Real tickers inside a synthetic workbook (auto-detect must flag simulated)
+            wb_real_tickers = _build_full_test_workbook(
+                tmp_dir / "real_tickers_demo.xlsx",
+                companies=["TMS", "GMD"],
+                years=[2024, 2025],
+                include_market=False,
+                include_transport=False,
+            )
+            res_a = ra.run_pipeline(
+                wb_real_tickers,
+                tmp_dir / "out_a",
+                target_company="TMS",
+                peer_companies=["TMS", "GMD"],
+                analysis_years=[2024, 2025],
+                base_year=2024,
+            )
+            self.assertTrue(res_a["metadata"]["is_simulated_dataset"])
+            rep_a = res_a["report_path"].read_text(encoding="utf-8")
+            self.assertIn("CẢNH BÁO DỮ LIỆU MÔ PHỎNG", rep_a)
+            self.assertNotIn("Dữ liệu thực tế (đã lọc tách SIM_*)", rep_a)
+
+            # Case B: Explicit SIM_* ticker with --data-mode simulated
+            wb_sim = _build_full_test_workbook(
+                tmp_dir / "sim_tickers.xlsx",
+                companies=["SIM_TMS"],
+                years=[2024, 2025],
+                include_market=False,
+                include_transport=False,
+            )
+            res_b = ra.run_pipeline(
+                wb_sim,
+                tmp_dir / "out_b",
+                target_company="SIM_TMS",
+                peer_companies=["SIM_TMS"],
+                analysis_years=[2024, 2025],
+                base_year=2024,
+                data_mode="simulated",
+            )
+            self.assertTrue(res_b["metadata"]["is_simulated_dataset"])
+            rep_b = res_b["report_path"].read_text(encoding="utf-8")
+            self.assertIn("CẢNH BÁO DỮ LIỆU MÔ PHỎNG", rep_b)
+
+    def test_issue2_and_3_capm_mapping_and_lossless_regeneration(self) -> None:
+        companies = ["GMD", "VSC", "TMS", "PVT", "HAH"]
+        years = [2020, 2021, 2022, 2023, 2024, 2025]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "capm_5co.xlsx",
+                companies=companies,
+                years=years,
+                include_market=True,
+                include_transport=True,
+            )
+            res = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "out",
+                target_company="TMS",
+                peer_companies=companies,
+                data_mode="simulated",
+                rf_annual_for_ke=0.04,
+                erp_annual_for_ke=0.07,
+                valuation_date="2025-12-31",
+                include_timestamp=False,
+            )
+            rep_orig = res["report_path"].read_text(encoding="utf-8")
+            self.assertEqual(PLACEHOLDER_RE.findall(rep_orig), [])
+
+            # Reconcile exact CAPM values from workbook sheets into Markdown report
+            with pd.ExcelFile(res["output_workbook_path"]) as xls:
+                reg_df = pd.read_excel(xls, "CAPM_Regression")
+                meta_df = pd.read_excel(xls, "CAPM_Metadata")
+                diag_df = pd.read_excel(xls, "CAPM_Diagnostics")
+                ke_df = pd.read_excel(xls, "CAPM_Cost_of_Equity")
+                comp_df = pd.read_excel(xls, "CAPM_Comparison")
+
+            t_alpha = reg_df[(reg_df["company_id"] == "TMS") & (reg_df["term"] == "alpha")].iloc[0]
+            t_beta = reg_df[(reg_df["company_id"] == "TMS") & (reg_df["term"] == "beta")].iloc[0]
+            t_meta = meta_df[meta_df["company_id"] == "TMS"].iloc[0]
+            t_bp = diag_df[(diag_df["company_id"] == "TMS") & (diag_df["test"] == "Breusch-Pagan")].iloc[0]
+            t_bg = diag_df[(diag_df["company_id"] == "TMS") & (diag_df["test"] == "Breusch-Godfrey")].iloc[0]
+            t_ke = ke_df[ke_df["company_id"] == "TMS"].iloc[0]
+
+            self.assertIn("VN-Index", rep_orig)
+            self.assertIn(f"{float(t_alpha['coefficient']):,.6f}", rep_orig)
+            self.assertIn(f"{float(t_beta['coefficient']):,.4f}", rep_orig)
+            self.assertIn(f"{float(t_beta['std_error']):,.4f}", rep_orig)
+            self.assertIn(f"{float(t_beta['t_stat']):,.3f}", rep_orig)
+            self.assertIn(f"{float(t_beta['r_squared']):,.4f}", rep_orig)
+            self.assertIn(f"{float(t_meta['f_stat']):,.3f}", rep_orig)
+            self.assertIn(f"{float(t_meta['vif']):,.2f}", rep_orig)
+            self.assertIn(f"{float(t_bp['statistic']):,.3f}", rep_orig)
+            self.assertIn(f"{float(t_bg['statistic']):,.3f}", rep_orig)
+            self.assertIn(f"{float(t_ke['risk_free_rate_annual']) * 100:,.2f}%", rep_orig)
+            self.assertIn(f"{float(t_ke['equity_risk_premium_annual']) * 100:,.2f}%", rep_orig)
+            self.assertIn(f"{float(t_ke['cost_of_equity']) * 100:,.2f}%", rep_orig)
+            for _, crow in comp_df.iterrows():
+                self.assertIn(f"{float(crow['beta']):,.4f}", rep_orig)
+
+            # Issue #3: regenerate from workbook WITHOUT --metadata and WITH --metadata
+            regen_no_meta = tmp_dir / "regen_no_meta.md"
+            regen_with_meta = tmp_dir / "regen_with_meta.md"
+            self.assertEqual(
+                gr.main([str(res["output_workbook_path"]), "--output", str(regen_no_meta)]),
+                0,
+            )
+            self.assertEqual(
+                gr.main([
+                    str(res["output_workbook_path"]),
+                    "--output", str(regen_with_meta),
+                    "--metadata", str(res["metadata_path"]),
+                ]),
+                0,
+            )
+            txt_no_meta = regen_no_meta.read_text(encoding="utf-8")
+            txt_with_meta = regen_with_meta.read_text(encoding="utf-8")
+            self.assertEqual(PLACEHOLDER_RE.findall(txt_no_meta), [])
+            self.assertEqual(txt_no_meta, rep_orig)
+            self.assertEqual(txt_with_meta, rep_orig)
+
+    def test_issue4_transport_segment_suffix_metrics_in_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "ops_seg.xlsx",
+                companies=["TMS"],
+                years=[2024, 2025],
+                include_market=False,
+                include_transport=True,
+            )
+            res = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "out",
+                target_company="TMS",
+                peer_companies=["TMS"],
+                analysis_years=[2024, 2025],
+                base_year=2024,
+            )
+            rep = res["report_path"].read_text(encoding="utf-8")
+            self.assertIn("port_utilization__PORT", rep)
+            self.assertIn("segment_margin__PORT", rep)
+
+    def test_issue5_real_mode_strips_sim_from_all_output_sheets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "sim_strip.xlsx",
+                companies=["TMS", "GMD"],
+                years=[2024, 2025],
+                include_market=False,
+                include_transport=True,
+                include_sim_row=True,
+            )
+            res = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "out",
+                target_company="TMS",
+                peer_companies=["TMS", "GMD"],
+                analysis_years=[2024, 2025],
+                base_year=2024,
+                allow_simulated=False,
+                data_mode="real",
+            )
+            with pd.ExcelFile(res["output_workbook_path"]) as xls:
+                for sh in ("Financials", "Transport_Operations", "Market_Monthly", "Ratio_Results"):
+                    df = pd.read_excel(xls, sh)
+                    if not df.empty and "company_id" in df.columns:
+                        self.assertFalse(df["company_id"].astype(str).str.upper().str.startswith("SIM_").any())
+                src_df = pd.read_excel(xls, "Sources")
+                if not src_df.empty and "record_key" in src_df.columns:
+                    self.assertFalse(src_df["record_key"].astype(str).str.upper().str.startswith("SIM_").any())
+
+    def test_issue6_custom_analysis_years_and_base_year_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "custom_years.xlsx",
+                companies=["TMS"],
+                years=[2021, 2022, 2023, 2024],
+                include_market=False,
+                include_transport=False,
+            )
+            res = ra.run_pipeline(
+                wb_path,
+                tmp_dir / "out",
+                target_company="TMS",
+                peer_companies=["TMS"],
+                analysis_years=[2022, 2023, 2024],
+                base_year=2022,
+            )
+            rep = res["report_path"].read_text(encoding="utf-8")
+            self.assertEqual(PLACEHOLDER_RE.findall(rep), [])
+            self.assertIn("Chỉ tiêu tóm tắt (2024)", rep)
+            self.assertIn("Hệ thống chỉ tiêu tài chính (2022–2024)", rep)
+            self.assertIn("năm gốc `2022 = 100` điểm", rep)
+            self.assertIn("`value` (2024)", rep)
+            self.assertNotIn("Chỉ tiêu tóm tắt (2025)", rep)
+            self.assertNotIn("`value` (2025)", rep)
+
+    def test_issue7_nonexistent_target_company_fails_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wb_path = _build_full_test_workbook(
+                tmp_dir / "missing_target.xlsx",
+                companies=["TMS"],
+                years=[2024, 2025],
+                include_market=False,
+                include_transport=False,
+            )
+            out_dir = tmp_dir / "out"
+            rc = ra.main([
+                str(wb_path),
+                "--output-dir", str(out_dir),
+                "--target-company", "NO_SUCH_CO",
+            ])
+            self.assertEqual(rc, 1)
+            self.assertFalse((out_dir / "analysis_results.xlsx").exists())
+            self.assertFalse((out_dir / "analysis_report.md").exists())
+            meta = pd.read_json(out_dir / "run_metadata.json", typ="series")
+            self.assertEqual(meta["pipeline_status"], "failed_target_not_found")
 
 
 if __name__ == "__main__":

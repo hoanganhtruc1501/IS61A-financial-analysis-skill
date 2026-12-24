@@ -23,6 +23,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
@@ -216,6 +217,38 @@ def _quartile_position(val: Any, q1: Any, med: Any, q3: Any, peer_count: Any) ->
     return "Dưới Q1"
 
 
+def _matching_metrics_for_group(
+    ratio_df: pd.DataFrame,
+    company_id: str,
+    year: int,
+    base_metrics: Sequence[str],
+) -> List[pd.Series]:
+    """Match exact metric names and transport segment-suffixed `<metric>__<segment_id>` rows."""
+    if ratio_df is None or ratio_df.empty:
+        return []
+    sub = ratio_df[
+        (ratio_df["company_id"].astype(str).str.strip().str.upper() == company_id.upper())
+        & (pd.to_numeric(ratio_df["year"], errors="coerce") == int(year))
+    ]
+    if sub.empty:
+        return []
+    matched: List[pd.Series] = []
+    seen_metrics = set()
+    for base in base_metrics:
+        base_str = str(base)
+        prefix = f"{base_str}__"
+        m_sub = sub[
+            (sub["metric"].astype(str) == base_str)
+            | (sub["metric"].astype(str).str.startswith(prefix))
+        ]
+        for _, row in m_sub.sort_values(by=["metric"], kind="mergesort").iterrows():
+            m_key = str(row.get("metric", ""))
+            if m_key not in seen_metrics:
+                seen_metrics.add(m_key)
+                matched.append(row)
+    return matched
+
+
 def _build_group_cell(
     ratio_df: pd.DataFrame,
     company_id: str,
@@ -224,12 +257,10 @@ def _build_group_cell(
     display_unit: str,
 ) -> str:
     ok_parts: List[str] = []
-    for m in metrics:
-        rec = _get_ratio_row(ratio_df, company_id, year, m)
-        if rec is None:
-            continue
+    for rec in _matching_metrics_for_group(ratio_df, company_id, year, metrics):
         if str(rec.get("status", "")) == "ok":
-            ok_parts.append(f"{m}={_fmt_value_by_unit(rec.get('value'), rec.get('unit'), display_unit)}")
+            m_name = str(rec.get("metric", ""))
+            ok_parts.append(f"{m_name}={_fmt_value_by_unit(rec.get('value'), rec.get('unit'), display_unit)}")
     if not ok_parts:
         return "N/A"
     return "; ".join(ok_parts[:4]) + (f" (+{len(ok_parts) - 4})" if len(ok_parts) > 4 else "")
@@ -243,10 +274,7 @@ def _build_group_status_warning(
 ) -> Tuple[str, str]:
     statuses: Dict[str, int] = {}
     warnings: List[str] = []
-    for m in metrics:
-        rec = _get_ratio_row(ratio_df, company_id, year, m)
-        if rec is None:
-            continue
+    for rec in _matching_metrics_for_group(ratio_df, company_id, year, metrics):
         st = _fmt_str(rec.get("status"), "missing_input")
         statuses[st] = statuses.get(st, 0) + 1
         w = rec.get("warning")
@@ -388,11 +416,81 @@ def _build_metric_appendix(
     return "\n".join(lines) + "\n"
 
 
+def _adapt_template_years(
+    template_text: str,
+    years: Sequence[int],
+    base_year: int,
+    latest_year: int,
+) -> str:
+    """Adapt hardcoded default year labels (2021–2025, 2025, 2021 = 100) to the actual config."""
+    years_sorted = sorted({int(y) for y in years})
+    if not years_sorted:
+        return template_text
+    start_year = years_sorted[0]
+    period_label = f"{start_year}–{latest_year}" if start_year != latest_year else str(latest_year)
+
+    text = template_text
+    # Update period labels in headings and intro
+    text = text.replace("giai đoạn 2021–2025", f"giai đoạn {period_label}")
+    text = text.replace("`2021–2025`", f"`{period_label}`")
+    text = text.replace("(2021–2025)", f"({period_label})")
+    # Update summary & benchmark year headers
+    text = text.replace("Chỉ tiêu tóm tắt (2025)", f"Chỉ tiêu tóm tắt ({latest_year})")
+    text = text.replace("`value` (2025)", f"`value` ({latest_year})")
+    # Update base year for horizontal analysis
+    text = text.replace("năm gốc `2021 = 100` điểm", f"năm gốc `{base_year} = 100` điểm")
+    text = text.replace("năm gốc `2021 = 100`", f"năm gốc `{base_year} = 100`")
+
+    # Dynamically rebuild Section 3 year columns if different from default (2021..2025)
+    if tuple(years_sorted) != (2021, 2022, 2023, 2024, 2025):
+        sec3_hdr_old = "| Nhóm chỉ tiêu | Mã chỉ tiêu (`metric`) | 2021 | 2022 | 2023 | 2024 | 2025 | Đơn vị | `status` | `warning` |"
+        sec3_sep_old = "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |"
+        sec3_hdr_new = (
+            "| Nhóm chỉ tiêu | Mã chỉ tiêu (`metric`) | "
+            + " | ".join(str(y) for y in years_sorted)
+            + " | Đơn vị | `status` | `warning` |"
+        )
+        sec3_sep_new = (
+            "| :--- | :--- | "
+            + " | ".join(":---:" for _ in years_sorted)
+            + " | :---: | :---: | :--- |"
+        )
+        text = text.replace(sec3_hdr_old, sec3_hdr_new).replace(sec3_sep_old, sec3_sep_new)
+        for prefix in _GROUP_LABELS:
+            old_cells = " | ".join(f"`{{{{{prefix}_{str(y)[-2:]}}}}}`" for y in (2021, 2022, 2023, 2024, 2025))
+            new_cells = " | ".join(f"`{{{{{prefix}_{str(y)[-2:]}}}}}`" for y in years_sorted)
+            text = text.replace(old_cells, new_cells)
+
+        # Dynamically rebuild Section 5 DuPont table rows for actual years
+        old_dup_rows = "\n".join(
+            f"| {y} | `{{{{ros_{str(y)[-2:]}}}}}` | `{{{{ato_{str(y)[-2:]}}}}}` | `{{{{em_{str(y)[-2:]}}}}}` | "
+            f"`{{{{roa_{str(y)[-2:]}}}}}` | `{{{{roe_dp_{str(y)[-2:]}}}}}` | `{{{{roe_{str(y)[-2:]}}}}}` | "
+            f"`{{{{dupont_diff_{str(y)[-2:]}}}}}` | `{{{{dupont_warn_{str(y)[-2:]}}}}}` |"
+            for y in (2021, 2022, 2023, 2024, 2025)
+        )
+        new_dup_rows = "\n".join(
+            f"| {y} | `{{{{ros_{str(y)[-2:]}}}}}` | `{{{{ato_{str(y)[-2:]}}}}}` | `{{{{em_{str(y)[-2:]}}}}}` | "
+            f"`{{{{roa_{str(y)[-2:]}}}}}` | `{{{{roe_dp_{str(y)[-2:]}}}}}` | `{{{{roe_{str(y)[-2:]}}}}}` | "
+            f"`{{{{dupont_diff_{str(y)[-2:]}}}}}` | `{{{{dupont_warn_{str(y)[-2:]}}}}}` |"
+            for y in years_sorted
+        )
+        if old_dup_rows in text:
+            text = text.replace(old_dup_rows, new_dup_rows)
+        else:
+            # Fallback for CRLF-normalized templates
+            old_dup_crlf = old_dup_rows.replace("\n", "\r\n")
+            if old_dup_crlf in text:
+                text = text.replace(old_dup_crlf, new_dup_rows)
+
+    return text
+
+
 def generate_full_report(
     *,
     ratio_results_df: pd.DataFrame,
     benchmark_df: Optional[pd.DataFrame] = None,
     financials_df: Optional[pd.DataFrame] = None,
+    market_monthly_df: Optional[pd.DataFrame] = None,
     cash_flow_summary_df: Optional[pd.DataFrame] = None,
     dupont_summary_df: Optional[pd.DataFrame] = None,
     dupont_decomp_df: Optional[pd.DataFrame] = None,
@@ -407,16 +505,24 @@ def generate_full_report(
     meta = dict(metadata or {})
     company_id = str(meta.get("target_company", "TMS")).strip().upper()
     display_unit = str(meta.get("display_unit", "triệu VND"))
-    years = list(meta.get("analysis_years", [2021, 2022, 2023, 2024, 2025]))
-    latest_year = max(years) if years else 2025
+    raw_years = meta.get("analysis_years", [2021, 2022, 2023, 2024, 2025])
+    years = sorted({int(y) for y in raw_years}) if raw_years else [2021, 2022, 2023, 2024, 2025]
+    latest_year = years[-1]
+    base_year = int(meta.get("base_year", years[0]))
 
     tpl_file = Path(template_path) if template_path else DEFAULT_TEMPLATE_PATH
     if not tpl_file.is_file():
         raise FileNotFoundError(f"Report template not found: {tpl_file}")
-    template_text = tpl_file.read_text(encoding="utf-8")
+    template_text = _adapt_template_years(
+        tpl_file.read_text(encoding="utf-8"),
+        years=years,
+        base_year=base_year,
+        latest_year=latest_year,
+    )
 
     ratio_df = ratio_results_df if ratio_results_df is not None else pd.DataFrame()
     fin_df = financials_df if financials_df is not None else pd.DataFrame()
+    mkt_df = market_monthly_df if market_monthly_df is not None else pd.DataFrame()
     dup_df = dupont_summary_df if dupont_summary_df is not None else pd.DataFrame()
     dup_dec_df = dupont_decomp_df if dupont_decomp_df is not None else pd.DataFrame()
     cf_sum_df = cash_flow_summary_df if cash_flow_summary_df is not None else pd.DataFrame()
@@ -432,12 +538,21 @@ def generate_full_report(
 
     peer_companies = meta.get("peer_companies", [])
     peer_set_id = _fmt_str(meta.get("peer_set_id"), "GROUP_5_LOGISTICS")
-    allow_sim = bool(meta.get("allow_simulated", False))
-    sim_banner = (
-        "CHẾ ĐỘ MÔ PHỎNG (SIM_* — KHÔNG PHẢI BCTC THỰC TẾ)"
-        if allow_sim
-        else "Dữ liệu thực tế (đã lọc tách SIM_*)"
+    is_simulated = (
+        bool(meta.get("is_simulated_dataset", False))
+        or bool(meta.get("allow_simulated", False))
+        or company_id == "SIM"
+        or company_id.startswith("SIM_")
     )
+    sim_banner = _fmt_str(
+        meta.get("data_label"),
+        "DỮ LIỆU MÔ PHỎNG / KIỂM THỬ (KHÔNG PHẢI BCTC THỰC TẾ)"
+        if is_simulated
+        else "Dữ liệu thực tế (đã lọc tách SIM_*)",
+    )
+    sim_reasons = meta.get("simulated_detection_reasons", [])
+    if isinstance(sim_reasons, str):
+        sim_reasons = [sim_reasons] if sim_reasons else []
 
     def r_val(metric: str, year: int = latest_year) -> Tuple[Optional[pd.Series], str, str, str]:
         rec = _get_ratio_row(ratio_df, company_id, year, metric)
@@ -578,9 +693,9 @@ def generate_full_report(
         "check_sources_action": "Bổ sung truy vết nguồn chi tiết khi hoàn thiện BCTC thật",
     })
 
-    # Section 3 summary ratio groups (2021–2025)
+    # Section 3 summary ratio groups (actual analysis years)
     for prefix, metrics in _GROUP_LABELS.items():
-        for y in (2021, 2022, 2023, 2024, 2025):
+        for y in years:
             ctx[f"{prefix}_{str(y)[-2:]}"] = _sanitize_md(_build_group_cell(ratio_df, company_id, y, metrics, display_unit))
         st_s, w_s = _build_group_status_warning(ratio_df, company_id, latest_year, metrics)
         ctx[f"{prefix}_status"] = _sanitize_md(st_s)
@@ -608,15 +723,15 @@ def generate_full_report(
         "vbs_liab_2025": vbs_liab,
         "vbs_eq_2025": vbs_eq,
         "horizontal_vertical_narrative": (
-            f"Chỉ số xu hướng năm {latest_year} (gốc 2021=100) và cơ cấu common-size được lấy trực tiếp "
+            f"Chỉ số xu hướng năm {latest_year} (gốc {base_year}=100) và cơ cấu common-size được lấy trực tiếp "
             f"từ Ratio_Results. Không nối giả qua năm thiếu dữ liệu."
         ),
         "hv_status": hv_st,
         "hv_warning": hv_w,
     })
 
-    # Section 5 DuPont 3-factor
-    for y in (2021, 2022, 2023, 2024, 2025):
+    # Section 5 DuPont 3-factor (actual analysis years)
+    for y in years:
         yy = str(y)[-2:]
         _, ros_y, _, _ = r_val("ROS", y)
         _, ato_y, _, _ = r_val("ATO", y)
@@ -675,6 +790,7 @@ def generate_full_report(
         rec = _get_ratio_row(ratio_df, company_id, latest_year, metric)
         if rec is None:
             ctx.update({
+                f"{key}_25": "N/A",
                 f"q1_{key}_25": "N/A",
                 f"med_{key}_25": "N/A",
                 f"q3_{key}_25": "N/A",
@@ -683,10 +799,13 @@ def generate_full_report(
                 f"pos_{key}_25": "N/A (thiếu dữ liệu)",
             })
         else:
+            st_val = _fmt_str(rec.get("status"), "missing_input")
+            val_txt = _fmt_value_by_unit(rec.get("value"), unit, display_unit) if st_val == "ok" else "N/A"
             gap_v = rec.get("gap")
             gap_txt = _fmt_pp(gap_v) if unit == "ratio" else _fmt_value_by_unit(gap_v, unit, display_unit)
             n_val = _to_float(rec.get("peer_count"))
             ctx.update({
+                f"{key}_25": val_txt,
                 f"q1_{key}_25": _fmt_value_by_unit(rec.get("industry_q1"), unit, display_unit),
                 f"med_{key}_25": _fmt_value_by_unit(rec.get("industry_median"), unit, display_unit),
                 f"q3_{key}_25": _fmt_value_by_unit(rec.get("industry_q3"), unit, display_unit),
@@ -699,7 +818,7 @@ def generate_full_report(
             })
 
     # Section 7 CAPM placeholders
-    _populate_capm_placeholders(ctx, capm_result, company_id, meta)
+    _populate_capm_placeholders(ctx, capm_result, company_id, meta, market_monthly_df=mkt_df)
 
     # Section 8 WHAT -> WHY -> SO WHAT -> WHAT NEXT
     findings = _build_findings(ratio_df, company_id, latest_year, display_unit)
@@ -763,6 +882,15 @@ def generate_full_report(
         return str(ctx.get(key, "N/A"))
 
     rendered = _PLACEHOLDER_RE.sub(_replace, template_text)
+    if is_simulated:
+        reason_txt = "; ".join(str(r) for r in sim_reasons) if sim_reasons else "chế độ mô phỏng/kiểm thử"
+        warning_banner = (
+            "> [!WARNING]\n"
+            "> **CẢNH BÁO DỮ LIỆU MÔ PHỎNG / KIỂM THỬ:** Báo cáo này được sinh từ dữ liệu mô phỏng "
+            f"({reason_txt}), **KHÔNG PHẢI** báo cáo tài chính thực tế của doanh nghiệp niêm yết. "
+            "Không sử dụng các số liệu này cho mục đích đầu tư hoặc nộp làm kết quả thực tế.\n\n"
+        )
+        rendered = warning_banner + rendered
     rendered += _build_metric_appendix(ratio_df, company_id, years, display_unit)
 
     unresolved = _PLACEHOLDER_RE.findall(rendered)
@@ -780,11 +908,25 @@ def _populate_capm_placeholders(
     capm_result: Optional[Any],
     company_id: str,
     meta: Mapping[str, Any],
+    market_monthly_df: Optional[pd.DataFrame] = None,
 ) -> None:
-    """Populate Section 7 CAPM placeholders without recomputing any regression stats."""
+    """Populate Section 7 CAPM placeholders directly from CAPMResult / CAPM_* sheets.
+
+    Matches the exact column schemas produced by `scripts/capm_analysis.py`:
+    - CAPM_Regression: long format (`term` = 'alpha' | 'beta', `coefficient`, `std_error`,
+      `t_stat`, `p_value`, `ci_low`, `ci_high`, `covariance`, `r_squared`, `adj_r_squared`,
+      `n_obs`, `start_month`, `end_month`, `status`, `warning`)
+    - CAPM_Metadata: `f_stat`, `f_pvalue`, `vif`, `selected_covariance`, `rf_conversion`,
+      `start_month`, `end_month`, `status`, `warning`
+    - CAPM_Diagnostics: long format (`test`, `statistic`, `p_value`, `lag`, `conclusion`, `status`)
+    - CAPM_Correlation: `variable_1`, `variable_2`, `correlation`, `n`
+    - CAPM_Comparison: `company_id`, `beta`, `ci_low`, `ci_high`, `n_obs`, `r_squared`, `status`
+    - CAPM_Cost_of_Equity: `risk_free_rate_annual`, `equity_risk_premium_annual`,
+      `cost_of_equity`, `valuation_date`, `source`, `status`, `warning`
+    - CAPM_Descriptive: `variable`, `n`, `mean`, `std`, `min`, `max`, `median`
+    """
     capm_status = _fmt_str(meta.get("capm_status"), "skipped_no_data")
-    # Initialize all CAPM keys to N/A
-    defaults = {
+    defaults: Dict[str, Any] = {
         "capm_start_month": "N/A",
         "capm_end_month": "N/A",
         "capm_n_obs": "N/A",
@@ -849,68 +991,146 @@ def _populate_capm_placeholders(
     if capm_result is None:
         return
 
+    # market_index_id from Market_Monthly
+    if market_monthly_df is not None and not market_monthly_df.empty and "market_index_id" in market_monthly_df.columns:
+        m_sub = market_monthly_df
+        if "company_id" in market_monthly_df.columns:
+            c_m = market_monthly_df[market_monthly_df["company_id"].astype(str).str.strip().str.upper() == company_id]
+            if not c_m.empty:
+                m_sub = c_m
+        idx_vals = [str(v).strip() for v in m_sub["market_index_id"].dropna().tolist() if str(v).strip()]
+        if idx_vals:
+            ctx["market_index_id"] = idx_vals[0]
+
     cfg = getattr(capm_result, "config", {}) or {}
-    ctx["capm_start_month"] = _fmt_str(cfg.get("start_month"), "2021-01")
-    ctx["capm_end_month"] = _fmt_str(cfg.get("end_month"), "2025-12")
-    ctx["rf_monthly_method"] = _fmt_str(cfg.get("rf_conversion"), "effective")
+    if cfg.get("start_month"):
+        ctx["capm_start_month"] = _fmt_str(cfg.get("start_month"))
+    if cfg.get("end_month"):
+        ctx["capm_end_month"] = _fmt_str(cfg.get("end_month"))
+    if cfg.get("rf_conversion"):
+        ctx["rf_monthly_method"] = _fmt_str(cfg.get("rf_conversion"))
 
+    # 1. CAPM_Metadata
+    meta_df = getattr(capm_result, "model_metadata", pd.DataFrame())
+    selected_cov = ""
+    if meta_df is not None and not meta_df.empty and "company_id" in meta_df.columns:
+        t_meta = meta_df[meta_df["company_id"].astype(str).str.strip().str.upper() == company_id]
+        if not t_meta.empty:
+            m = t_meta.iloc[0]
+            ctx["capm_start_month"] = _fmt_str(m.get("start_month"), ctx["capm_start_month"])
+            ctx["capm_end_month"] = _fmt_str(m.get("end_month"), ctx["capm_end_month"])
+            ctx["rf_monthly_method"] = _fmt_str(m.get("rf_conversion"), ctx["rf_monthly_method"])
+            selected_cov = _fmt_str(m.get("selected_covariance"), "")
+            if selected_cov:
+                ctx["capm_covariance_type"] = selected_cov
+            ctx["capm_f_stat"] = _fmt_num(m.get("f_stat"), 3)
+            ctx["capm_f_p"] = _fmt_num(m.get("f_pvalue"), 4)
+            ctx["capm_vif"] = _fmt_num(m.get("vif"), 2)
+            ctx["capm_status"] = _fmt_str(m.get("status"), ctx["capm_status"])
+            ctx["capm_model_note"] = _fmt_str(m.get("warning"), "OLS 1 biến (không có đa cộng tuyến)")
+
+    # Helper to pick preferred regression row (matching selected_covariance when available)
     reg_df = getattr(capm_result, "capm_regression", pd.DataFrame())
-    if not reg_df.empty and "company_id" in reg_df.columns:
-        t_reg = reg_df[reg_df["company_id"].astype(str).str.upper() == company_id]
-        if not t_reg.empty:
-            r = t_reg.iloc[0]
-            ctx["capm_n_obs"] = _fmt_str(r.get("n_obs"))
-            ctx["market_index_id"] = _fmt_str(r.get("market_index_id"))
-            ctx["capm_covariance_type"] = _fmt_str(r.get("cov_type"), "OLS")
-            ctx["capm_status"] = _fmt_str(r.get("status"))
-            ctx["capm_alpha"] = _fmt_num(r.get("alpha"), 6)
-            ctx["capm_alpha_se"] = _fmt_num(r.get("alpha_se"), 6)
-            ctx["capm_alpha_ci"] = f"[{_fmt_num(r.get('alpha_ci_low'), 4)}, {_fmt_num(r.get('alpha_ci_high'), 4)}]"
-            ctx["capm_alpha_t"] = _fmt_num(r.get("alpha_t"), 3)
-            ctx["capm_alpha_p"] = _fmt_num(r.get("alpha_p"), 4)
-            ctx["capm_alpha_note"] = _fmt_str(r.get("warning"), "Không có")
-            ctx["capm_beta"] = _fmt_num(r.get("beta"), 4)
-            ctx["capm_beta_se"] = _fmt_num(r.get("beta_se"), 4)
-            ctx["capm_beta_ci"] = f"[{_fmt_num(r.get('beta_ci_low'), 4)}, {_fmt_num(r.get('beta_ci_high'), 4)}]"
-            ctx["capm_beta_t"] = _fmt_num(r.get("beta_t"), 3)
-            ctx["capm_beta_p"] = _fmt_num(r.get("beta_p"), 4)
-            ctx["capm_r2"] = _fmt_num(r.get("r_squared"), 4)
-            ctx["capm_adj_r2"] = _fmt_num(r.get("adj_r_squared"), 4)
-            ctx["capm_f_stat"] = _fmt_num(r.get("f_stat"), 3)
-            ctx["capm_f_p"] = _fmt_num(r.get("f_p"), 4)
-            ctx["capm_model_note"] = _fmt_str(r.get("warning"), "OLS 1 biến (không có đa cộng tuyến)")
 
+    def _pick_reg_term(cid: str, term: str) -> Optional[pd.Series]:
+        if reg_df is None or reg_df.empty or not {"company_id", "term"}.issubset(reg_df.columns):
+            return None
+        sub = reg_df[
+            (reg_df["company_id"].astype(str).str.strip().str.upper() == cid)
+            & (reg_df["term"].astype(str).str.strip().str.lower() == term.lower())
+        ]
+        if sub.empty:
+            return None
+        # Prefer selected_covariance from CAPM_Metadata if available
+        if meta_df is not None and not meta_df.empty and "company_id" in meta_df.columns:
+            m_sub = meta_df[meta_df["company_id"].astype(str).str.strip().str.upper() == cid]
+            if not m_sub.empty and "selected_covariance" in m_sub.columns:
+                sc = _fmt_str(m_sub.iloc[0].get("selected_covariance"), "")
+                if sc and "covariance" in sub.columns:
+                    sc_match = sub[sub["covariance"].astype(str).str.strip() == sc]
+                    if not sc_match.empty:
+                        return sc_match.iloc[0]
+        return sub.iloc[0]
+
+    # 2. CAPM_Regression (long format: term='alpha' / 'beta')
+    alpha_row = _pick_reg_term(company_id, "alpha")
+    beta_row = _pick_reg_term(company_id, "beta")
+    base_reg = beta_row if beta_row is not None else alpha_row
+    if base_reg is not None:
+        ctx["capm_n_obs"] = _fmt_str(base_reg.get("n_obs"), ctx["capm_n_obs"])
+        ctx["capm_start_month"] = _fmt_str(base_reg.get("start_month"), ctx["capm_start_month"])
+        ctx["capm_end_month"] = _fmt_str(base_reg.get("end_month"), ctx["capm_end_month"])
+        if not selected_cov:
+            ctx["capm_covariance_type"] = _fmt_str(base_reg.get("covariance"), "OLS")
+        ctx["capm_status"] = _fmt_str(base_reg.get("status"), ctx["capm_status"])
+        ctx["capm_r2"] = _fmt_num(base_reg.get("r_squared"), 4)
+        ctx["capm_adj_r2"] = _fmt_num(base_reg.get("adj_r_squared"), 4)
+
+    if alpha_row is not None:
+        ctx["capm_alpha"] = _fmt_num(alpha_row.get("coefficient"), 6)
+        ctx["capm_alpha_se"] = _fmt_num(alpha_row.get("std_error"), 6)
+        ctx["capm_alpha_ci"] = f"[{_fmt_num(alpha_row.get('ci_low'), 4)}, {_fmt_num(alpha_row.get('ci_high'), 4)}]"
+        ctx["capm_alpha_t"] = _fmt_num(alpha_row.get("t_stat"), 3)
+        ctx["capm_alpha_p"] = _fmt_num(alpha_row.get("p_value"), 4)
+        ctx["capm_alpha_note"] = _fmt_str(alpha_row.get("warning"), "Không có")
+
+    if beta_row is not None:
+        ctx["capm_beta"] = _fmt_num(beta_row.get("coefficient"), 4)
+        ctx["capm_beta_se"] = _fmt_num(beta_row.get("std_error"), 4)
+        ctx["capm_beta_ci"] = f"[{_fmt_num(beta_row.get('ci_low'), 4)}, {_fmt_num(beta_row.get('ci_high'), 4)}]"
+        ctx["capm_beta_t"] = _fmt_num(beta_row.get("t_stat"), 3)
+        ctx["capm_beta_p"] = _fmt_num(beta_row.get("p_value"), 4)
+
+    # 3. CAPM_Diagnostics (long format: test='Breusch-Pagan' / 'Breusch-Godfrey' / 'VIF' / 'F-test')
     diag_df = getattr(capm_result, "capm_diagnostics", pd.DataFrame())
-    if not diag_df.empty and "company_id" in diag_df.columns:
-        t_diag = diag_df[diag_df["company_id"].astype(str).str.upper() == company_id]
-        if not t_diag.empty:
-            d = t_diag.iloc[0]
-            ctx["diag_bp_stat"] = _fmt_num(d.get("bp_stat"), 3)
-            ctx["diag_bp_p"] = _fmt_num(d.get("bp_p"), 4)
-            ctx["diag_bg_stat"] = _fmt_num(d.get("bg_stat"), 3)
-            ctx["diag_bg_p"] = _fmt_num(d.get("bg_p"), 4)
-            ctx["diag_bg_lag"] = _fmt_str(d.get("bg_lags"), "1")
-            ctx["diag_conclusion"] = _fmt_str(d.get("conclusion") or d.get("warning"), "N/A")
+    if diag_df is not None and not diag_df.empty and "company_id" in diag_df.columns:
+        t_diag = diag_df[diag_df["company_id"].astype(str).str.strip().str.upper() == company_id]
+        conclusions: List[str] = []
+        if "test" in t_diag.columns:
+            for _, d in t_diag.iterrows():
+                tname = str(d.get("test", "")).strip().lower()
+                if "breusch-pagan" in tname or tname == "bp":
+                    ctx["diag_bp_stat"] = _fmt_num(d.get("statistic"), 3)
+                    ctx["diag_bp_p"] = _fmt_num(d.get("p_value"), 4)
+                    if not _is_blank(d.get("conclusion")):
+                        conclusions.append(f"BP: {str(d['conclusion']).strip()}")
+                elif "breusch-godfrey" in tname or tname == "bg":
+                    ctx["diag_bg_stat"] = _fmt_num(d.get("statistic"), 3)
+                    ctx["diag_bg_p"] = _fmt_num(d.get("p_value"), 4)
+                    lag_f = _to_float(d.get("lag"))
+                    ctx["diag_bg_lag"] = str(int(lag_f)) if lag_f is not None else "1"
+                    if not _is_blank(d.get("conclusion")):
+                        conclusions.append(f"BG: {str(d['conclusion']).strip()}")
+                elif tname == "vif" and ctx["capm_vif"] == "N/A":
+                    ctx["capm_vif"] = _fmt_num(d.get("statistic"), 2)
+                elif "f-test" in tname and ctx["capm_f_stat"] == "N/A":
+                    ctx["capm_f_stat"] = _fmt_num(d.get("statistic"), 3)
+                    ctx["capm_f_p"] = _fmt_num(d.get("p_value"), 4)
+        if conclusions:
+            ctx["diag_conclusion"] = _sanitize_md("; ".join(conclusions))
 
+    # 4. CAPM_Cost_of_Equity
     ke_df = getattr(capm_result, "capm_cost_of_equity", pd.DataFrame())
-    if not ke_df.empty and "company_id" in ke_df.columns:
-        t_ke = ke_df[ke_df["company_id"].astype(str).str.upper() == company_id]
+    if ke_df is not None and not ke_df.empty and "company_id" in ke_df.columns:
+        t_ke = ke_df[ke_df["company_id"].astype(str).str.strip().str.upper() == company_id]
         if not t_ke.empty:
             k = t_ke.iloc[0]
-            ctx["rf_annual"] = _fmt_pct(k.get("rf_annual"))
-            ctx["erp_annual"] = _fmt_pct(k.get("erp_annual"))
+            ctx["rf_annual"] = _fmt_pct(k.get("risk_free_rate_annual"))
+            ctx["erp_annual"] = _fmt_pct(k.get("equity_risk_premium_annual"))
             ctx["cost_of_equity"] = _fmt_pct(k.get("cost_of_equity"))
             ctx["valuation_date"] = _fmt_str(k.get("valuation_date"))
 
+    # 5. CAPM_Descriptive
     desc_df = getattr(capm_result, "capm_descriptive", pd.DataFrame())
     var_map = {"stock_excess": "ri", "market_excess": "rm", "risk_free_rate": "rf"}
-    if not desc_df.empty and {"company_id", "variable"}.issubset(desc_df.columns):
-        t_desc = desc_df[desc_df["company_id"].astype(str).str.upper() == company_id]
+    if desc_df is not None and not desc_df.empty and {"company_id", "variable"}.issubset(desc_df.columns):
+        t_desc = desc_df[desc_df["company_id"].astype(str).str.strip().str.upper() == company_id]
         for var_name, prefix in var_map.items():
             vr = t_desc[t_desc["variable"] == var_name]
             if not vr.empty:
                 row = vr.iloc[0]
-                ctx[f"capm_desc_{prefix}_n"] = _fmt_str(row.get("n"))
+                n_val = _to_float(row.get("n"))
+                ctx[f"capm_desc_{prefix}_n"] = str(int(n_val)) if n_val is not None else "N/A"
                 ctx[f"capm_desc_{prefix}_mean"] = _fmt_num(row.get("mean"), 5)
                 ctx[f"capm_desc_{prefix}_std"] = _fmt_num(row.get("std"), 5)
                 ctx[f"capm_desc_{prefix}_min"] = _fmt_num(row.get("min"), 5)
@@ -919,38 +1139,181 @@ def _populate_capm_placeholders(
                 ctx[f"capm_desc_{prefix}_status"] = "ok"
                 ctx[f"capm_desc_{prefix}_warn"] = "Không có"
 
+    # 6. CAPM_Correlation (`variable_1`, `variable_2`, `correlation`)
     corr_df = getattr(capm_result, "capm_correlation", pd.DataFrame())
-    if not corr_df.empty and "company_id" in corr_df.columns:
-        t_corr = corr_df[corr_df["company_id"].astype(str).str.upper() == company_id]
+    if corr_df is not None and not corr_df.empty and "company_id" in corr_df.columns:
+        t_corr = corr_df[corr_df["company_id"].astype(str).str.strip().str.upper() == company_id]
+        v1_col = "variable_1" if "variable_1" in t_corr.columns else "var_1"
+        v2_col = "variable_2" if "variable_2" in t_corr.columns else "var_2"
+        c_col = "correlation" if "correlation" in t_corr.columns else "corr"
         for _, row in t_corr.iterrows():
-            v1 = str(row.get("var_1", ""))
-            v2 = str(row.get("var_2", ""))
-            r_val = _fmt_num(row.get("corr"), 4)
+            v1 = str(row.get(v1_col, ""))
+            v2 = str(row.get(v2_col, ""))
             p1, p2 = var_map.get(v1), var_map.get(v2)
-            if p1 and p2:
-                ctx[f"corr_{p1}_{p2}"] = r_val
-                ctx[f"corr_{p2}_{p1}"] = r_val
+            if p1 and p2 and p1 != p2:
+                r_txt = _fmt_num(row.get(c_col), 4)
+                ctx[f"corr_{p1}_{p2}"] = r_txt
+                ctx[f"corr_{p2}_{p1}"] = r_txt
+        ctx["corr_ri_note"] = "Tương quan Pearson trên các tháng sạch"
+        ctx["corr_rm_note"] = "Tương quan Pearson trên các tháng sạch"
+        if ctx["corr_ri_rf"] == "N/A":
+            ctx["corr_rf_note"] = "N/A nếu risk_free_rate không đổi trong kỳ"
+        else:
+            ctx["corr_rf_note"] = "Tương quan Pearson trên các tháng sạch"
 
+    # 7. CAPM_Comparison (beta, ci_low, ci_high, n_obs, r_squared, status; SE from CAPM_Regression)
     comp_df = getattr(capm_result, "capm_comparison", pd.DataFrame())
-    if not comp_df.empty and "company_id" in comp_df.columns:
+    target_beta: Optional[float] = None
+    if comp_df is not None and not comp_df.empty and "company_id" in comp_df.columns:
+        t_comp = comp_df[comp_df["company_id"].astype(str).str.strip().str.upper() == company_id]
+        if not t_comp.empty:
+            target_beta = _to_float(t_comp.iloc[0].get("beta"))
+        if target_beta is None and beta_row is not None:
+            target_beta = _to_float(beta_row.get("coefficient"))
+
+        peer_notes: List[str] = []
         for ticker in ("TMS", "GMD", "VSC", "PVT", "HAH"):
             tk = ticker.lower()
-            cr = comp_df[comp_df["company_id"].astype(str).str.upper() == ticker]
+            cr = comp_df[comp_df["company_id"].astype(str).str.strip().str.upper() == ticker]
             if not cr.empty:
                 row = cr.iloc[0]
-                ctx[f"beta_{tk}_n"] = _fmt_str(row.get("n_obs"))
-                ctx[f"beta_{tk}"] = _fmt_num(row.get("beta"), 4)
-                ctx[f"beta_{tk}_se"] = _fmt_num(row.get("beta_se"), 4)
-                ctx[f"beta_{tk}_ci"] = f"[{_fmt_num(row.get('beta_ci_low'), 4)}, {_fmt_num(row.get('beta_ci_high'), 4)}]"
+                b_val = _to_float(row.get("beta"))
+                n_val = _to_float(row.get("n_obs"))
+                p_beta_reg = _pick_reg_term(ticker, "beta")
+                se_txt = _fmt_num(p_beta_reg.get("std_error"), 4) if p_beta_reg is not None else "N/A"
+                warn_txt = "Không có"
+                if meta_df is not None and not meta_df.empty and "company_id" in meta_df.columns:
+                    pm = meta_df[meta_df["company_id"].astype(str).str.strip().str.upper() == ticker]
+                    if not pm.empty and not _is_blank(pm.iloc[0].get("warning")):
+                        warn_txt = _fmt_str(pm.iloc[0].get("warning"))
+                elif p_beta_reg is not None and not _is_blank(p_beta_reg.get("warning")):
+                    warn_txt = _fmt_str(p_beta_reg.get("warning"))
+
+                diff_txt = "N/A"
+                if b_val is not None and target_beta is not None:
+                    diff_txt = f"{(b_val - target_beta):+.4f}"
+
+                ctx[f"beta_{tk}_n"] = str(int(n_val)) if n_val is not None else "N/A"
+                ctx[f"beta_{tk}"] = _fmt_num(b_val, 4)
+                ctx[f"beta_{tk}_se"] = se_txt
+                ctx[f"beta_{tk}_ci"] = f"[{_fmt_num(row.get('ci_low'), 4)}, {_fmt_num(row.get('ci_high'), 4)}]"
                 ctx[f"beta_{tk}_r2"] = _fmt_num(row.get("r_squared"), 4)
-                ctx[f"beta_diff_{tk}_tms"] = _fmt_num(row.get("beta_diff_vs_target"), 4)
+                ctx[f"beta_diff_{tk}_tms"] = diff_txt
                 ctx[f"beta_{tk}_status"] = _fmt_str(row.get("status"))
-                ctx[f"beta_{tk}_warn"] = _fmt_str(row.get("warning"), "Không có")
+                ctx[f"beta_{tk}_warn"] = _sanitize_md(warn_txt)
+                if b_val is not None:
+                    peer_notes.append(f"{ticker}={b_val:.4f}")
+        if peer_notes:
+            ctx["beta_comparison_summary"] = f"So sánh beta trên tập tháng chung: {', '.join(peer_notes)}."
 
     comp_sum = getattr(capm_result, "comparison_summary", {}) or {}
     if comp_sum:
-        ctx["beta_comparison_summary"] = _fmt_str(comp_sum.get("summary_text"), ctx["beta_comparison_summary"])
-        ctx["beta_comparison_warning"] = _fmt_str(comp_sum.get("warning"), "Không có")
+        if comp_sum.get("summary_text"):
+            ctx["beta_comparison_summary"] = _fmt_str(comp_sum.get("summary_text"))
+        if comp_sum.get("warning"):
+            ctx["beta_comparison_warning"] = _fmt_str(comp_sum.get("warning"))
+        elif comp_df is not None and not comp_df.empty:
+            ctx["beta_comparison_warning"] = "Đã so sánh trên tập tháng chung; không diễn giải beta là nhân quả"
+    elif comp_df is not None and not comp_df.empty:
+        ctx["beta_comparison_warning"] = "Đã so sánh trên tập tháng chung; không diễn giải beta là nhân quả"
+
+
+def _parse_metadata_value(key: str, val: Any) -> Any:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return None
+    if key.endswith("_count") or key.startswith("rows_") or key in {"base_year", "ratio_result_rows", "unique_metrics_computed", "benchmark_rows"}:
+        try:
+            return int(float(val))
+        except (TypeError, ValueError):
+            pass
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val
+    s = str(val).strip()
+    if s.lower() == "true":
+        return True
+    if s.lower() == "false":
+        return False
+    if (s.startswith("[") and s.endswith("]")) or (s.startswith("{") and s.endswith("}")):
+        try:
+            return json.loads(s)
+        except ValueError:
+            return s
+    return s
+
+
+def regenerate_report_from_workbook(
+    output_workbook: str | Path,
+    output_path: str | Path,
+    *,
+    template_path: Optional[str | Path] = None,
+    metadata_path: Optional[str | Path] = None,
+) -> Path:
+    """Re-render the full Markdown report from an existing output workbook without losing CAPM or validation log."""
+    wb_path = Path(output_workbook)
+    if not wb_path.is_file():
+        raise FileNotFoundError(f"Workbook not found: {wb_path}")
+
+    with pd.ExcelFile(wb_path) as xls:
+        available = set(xls.sheet_names)
+
+        def _read_sheet(name: str) -> pd.DataFrame:
+            if name not in available:
+                return pd.DataFrame()
+            return pd.read_excel(xls, sheet_name=name)
+
+        meta: Dict[str, Any] = {}
+        if metadata_path and Path(metadata_path).is_file():
+            meta = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+        else:
+            meta_df = _read_sheet("Run_Metadata")
+            if not meta_df.empty and {"key", "value"}.issubset(meta_df.columns):
+                for _, row in meta_df.iterrows():
+                    k = str(row["key"])
+                    meta[k] = _parse_metadata_value(k, row["value"])
+
+        # Reconstruct validation_result issues from Validation_Log
+        val_log_df = _read_sheet("Validation_Log")
+        issues_list = []
+        if not val_log_df.empty:
+            for rec in val_log_df.to_dict(orient="records"):
+                issues_list.append(SimpleNamespace(**rec))
+        val_ns = SimpleNamespace(issues=issues_list)
+
+        # Reconstruct capm_result from CAPM_* sheets when present
+        capm_reg_df = _read_sheet("CAPM_Regression")
+        capm_ns = None
+        if not capm_reg_df.empty:
+            capm_ns = SimpleNamespace(
+                capm_input=_read_sheet("CAPM_Input"),
+                capm_descriptive=_read_sheet("CAPM_Descriptive"),
+                capm_correlation=_read_sheet("CAPM_Correlation"),
+                capm_regression=capm_reg_df,
+                capm_diagnostics=_read_sheet("CAPM_Diagnostics"),
+                capm_comparison=_read_sheet("CAPM_Comparison"),
+                capm_cost_of_equity=_read_sheet("CAPM_Cost_of_Equity"),
+                exclusion_log=_read_sheet("CAPM_Exclusion_Log"),
+                model_metadata=_read_sheet("CAPM_Metadata"),
+                config={},
+                comparison_summary={},
+            )
+
+        return generate_full_report(
+            ratio_results_df=_read_sheet("Ratio_Results"),
+            benchmark_df=_read_sheet("Industry_Benchmark"),
+            financials_df=_read_sheet("Financials"),
+            market_monthly_df=_read_sheet("Market_Monthly"),
+            cash_flow_summary_df=_read_sheet("Cash_Flow_Summary"),
+            dupont_summary_df=_read_sheet("DuPont_Summary"),
+            dupont_decomp_df=_read_sheet("DuPont_Decomposition"),
+            vertical_comp_df=_read_sheet("Vertical_Composition"),
+            validation_result=val_ns,
+            capm_result=capm_ns,
+            metadata=meta,
+            output_path=output_path,
+            template_path=template_path,
+        )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -980,39 +1343,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"ERROR: Workbook not found: {wb_path}", file=sys.stderr)
         return 2
 
-    def _read_sheet(name: str) -> pd.DataFrame:
-        try:
-            return pd.read_excel(wb_path, sheet_name=name)
-        except ValueError:
-            return pd.DataFrame()
-
-    meta: Dict[str, Any] = {}
-    if args.metadata and Path(args.metadata).is_file():
-        meta = json.loads(Path(args.metadata).read_text(encoding="utf-8"))
-    else:
-        meta_df = _read_sheet("Run_Metadata")
-        if not meta_df.empty and {"key", "value"}.issubset(meta_df.columns):
-            for _, row in meta_df.iterrows():
-                k = str(row["key"])
-                v = row["value"]
-                if isinstance(v, str) and (v.startswith("[") or v.startswith("{")):
-                    try:
-                        v = json.loads(v)
-                    except ValueError:
-                        pass
-                meta[k] = v
-
-    out_path = generate_full_report(
-        ratio_results_df=_read_sheet("Ratio_Results"),
-        benchmark_df=_read_sheet("Industry_Benchmark"),
-        financials_df=_read_sheet("Financials"),
-        cash_flow_summary_df=_read_sheet("Cash_Flow_Summary"),
-        dupont_summary_df=_read_sheet("DuPont_Summary"),
-        dupont_decomp_df=_read_sheet("DuPont_Decomposition"),
-        vertical_comp_df=_read_sheet("Vertical_Composition"),
-        metadata=meta,
-        output_path=args.output,
+    out_path = regenerate_report_from_workbook(
+        wb_path,
+        args.output,
         template_path=args.template,
+        metadata_path=args.metadata,
     )
     print(f"OK: Report written to {out_path}")
     return 0

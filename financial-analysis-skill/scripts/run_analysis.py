@@ -130,6 +130,110 @@ def _filter_simulated_rows(
     return df[~mask].copy().reset_index(drop=True), excluded
 
 
+def _filter_simulated_sources(
+    sources_df: Optional[pd.DataFrame],
+    excluded_keys: Dict[str, List[str]],
+) -> Tuple[pd.DataFrame, List[str]]:
+    """Drop Sources rows pointing to SIM_* or excluded simulated record keys."""
+    if sources_df is None or sources_df.empty:
+        return pd.DataFrame() if sources_df is None else sources_df.copy(), []
+    if "record_key" not in sources_df.columns:
+        return sources_df.copy(), []
+
+    excluded_set = {
+        k.strip().upper()
+        for keys in excluded_keys.values()
+        for k in keys
+        if k
+    }
+
+    def _is_sim_source_row(val: Any) -> bool:
+        if val is None or (isinstance(val, float) and pd.isna(val)):
+            return False
+        rk = str(val).strip().upper()
+        if rk in excluded_set:
+            return True
+        return rk.startswith("SIM_") or rk.startswith("SIM-") or rk == "SIM"
+
+    mask = sources_df["record_key"].apply(_is_sim_source_row)
+    if not mask.any():
+        return sources_df.copy(), []
+
+    removed = [str(v).strip().upper() for v in sources_df.loc[mask, "record_key"].tolist()]
+    return sources_df[~mask].copy().reset_index(drop=True), removed
+
+
+def _detect_simulated_dataset(
+    input_path: Path,
+    fin_df: pd.DataFrame,
+    to_df: pd.DataFrame,
+    mkt_df: pd.DataFrame,
+    sources_df: pd.DataFrame,
+    allow_simulated: bool,
+    data_mode: str,
+) -> Tuple[bool, List[str]]:
+    """Detect whether the workbook contains simulated/synthetic/demo data."""
+    mode = str(data_mode or "auto").strip().lower()
+    reasons: List[str] = []
+
+    if mode == "simulated":
+        reasons.append("data_mode=simulated được truyền rõ ràng")
+        return True, reasons
+    if allow_simulated:
+        reasons.append("allow_simulated=True (chế độ mô phỏng/demo)")
+        return True, reasons
+    if mode == "real":
+        return False, []
+
+    # Auto-detection heuristics (covers real tickers carrying synthetic/test data)
+    fname_lower = input_path.name.lower()
+    for token in ("synthetic", "sample", "demo", "mock", "sim_", "test_"):
+        if token in fname_lower:
+            reasons.append(f"tên file chứa '{token}'")
+            break
+
+    for df, label in (
+        (fin_df, "Financials"),
+        (to_df, "Transport_Operations"),
+        (mkt_df, "Market_Monthly"),
+    ):
+        if df is not None and not df.empty and "company_id" in df.columns:
+            if df["company_id"].apply(_is_simulated_company).any():
+                reasons.append(f"{label} có mã SIM_*")
+
+    text_markers = (
+        "test_source_",
+        "test_ops_",
+        "test_mkt_",
+        "sim_",
+        "example.org",
+        "synthetic",
+        "mô phỏng",
+        "giả định",
+    )
+
+    def _scan_col(df: pd.DataFrame, col: str, label: str) -> None:
+        if df is None or df.empty or col not in df.columns:
+            return
+        vals = df[col].dropna().astype(str).str.lower()
+        for v in vals.head(200):
+            for mk in text_markers:
+                if mk in v:
+                    reason = f"{label}.{col} chứa dấu hiệu '{mk}'"
+                    if reason not in reasons:
+                        reasons.append(reason)
+                    return
+
+    _scan_col(fin_df, "source", "Financials")
+    _scan_col(fin_df, "company_name", "Financials")
+    _scan_col(to_df, "source", "Transport_Operations")
+    _scan_col(mkt_df, "source", "Market_Monthly")
+    _scan_col(sources_df, "source_url", "Sources")
+    _scan_col(sources_df, "note", "Sources")
+
+    return bool(reasons), reasons
+
+
 def _has_non_blank_market_data(df: Optional[pd.DataFrame]) -> bool:
     if df is None or df.empty:
         return False
@@ -278,6 +382,7 @@ def run_pipeline(
     analysis_years: Sequence[int] = DEFAULT_ANALYSIS_YEARS,
     base_year: int = 2021,
     allow_simulated: bool = False,
+    data_mode: str = "auto",
     strict_required_sheets: bool = True,
     fx_rates_to_vnd: Optional[Dict[Any, float]] = None,
     display_unit: str = "triệu VND",
@@ -320,6 +425,11 @@ def run_pipeline(
     run_ts = datetime.now(timezone.utc).isoformat() if include_timestamp else "deterministic"
     commit_sha = _get_git_commit_sha()
 
+    data_mode_norm = str(data_mode or "auto").strip().lower()
+    if data_mode_norm not in {"auto", "real", "simulated"}:
+        raise ValueError(f"Invalid data_mode: {data_mode!r}. Expected 'auto', 'real', or 'simulated'.")
+    effective_allow_sim = bool(allow_simulated) or data_mode_norm == "simulated"
+
     # Step 1: Validate workbook (validator multiplies monetary fields by `unit` once)
     validation: ValidationResult = validate_workbook(
         input_path,
@@ -332,7 +442,7 @@ def run_pipeline(
     warnings = validation.warnings
 
     metadata: Dict[str, Any] = {
-        "pipeline_version": "1.0.0",
+        "pipeline_version": "1.0.1",
         "source_workbook": str(input_path),
         "source_workbook_sha256": input_sha256,
         "source_commit_sha": commit_sha,
@@ -342,7 +452,8 @@ def run_pipeline(
         "peer_set_id": peer_set_id,
         "analysis_years": list(years_tuple),
         "base_year": int(base_year),
-        "allow_simulated": bool(allow_simulated),
+        "allow_simulated": effective_allow_sim,
+        "data_mode": data_mode_norm,
         "display_unit": display_unit,
         "validation_is_valid": bool(validation.is_valid),
         "validation_error_count": len(errors),
@@ -366,7 +477,7 @@ def run_pipeline(
     sources_df = validation.sheets.get("Sources", pd.DataFrame()).copy()
 
     excluded_sim: Dict[str, List[str]] = {}
-    if not allow_simulated:
+    if not effective_allow_sim:
         fin_df, ex_fin = _filter_simulated_rows(fin_df, "Financials")
         to_df, ex_to = _filter_simulated_rows(to_df, "Transport_Operations")
         mkt_df, ex_mkt = _filter_simulated_rows(mkt_df, "Market_Monthly")
@@ -376,7 +487,28 @@ def run_pipeline(
             excluded_sim["Transport_Operations"] = ex_to
         if ex_mkt:
             excluded_sim["Market_Monthly"] = ex_mkt
+        sources_df, ex_src = _filter_simulated_sources(sources_df, excluded_sim)
+        if ex_src:
+            excluded_sim["Sources"] = ex_src
 
+    is_sim_dataset, sim_reasons = _detect_simulated_dataset(
+        input_path=input_path,
+        fin_df=fin_df,
+        to_df=to_df,
+        mkt_df=mkt_df,
+        sources_df=sources_df,
+        allow_simulated=effective_allow_sim,
+        data_mode=data_mode_norm,
+    )
+    data_label = (
+        "DỮ LIỆU MÔ PHỎNG / KIỂM THỬ (KHÔNG PHẢI BCTC THỰC TẾ)"
+        if is_sim_dataset
+        else "Dữ liệu thực tế (đã lọc tách SIM_*)"
+    )
+
+    metadata["is_simulated_dataset"] = bool(is_sim_dataset)
+    metadata["data_label"] = data_label
+    metadata["simulated_detection_reasons"] = sim_reasons
     metadata["excluded_simulated_records"] = excluded_sim
     metadata["rows_financials"] = int(len(fin_df))
     metadata["rows_transport_ops"] = int(len(to_df))
@@ -388,8 +520,33 @@ def run_pipeline(
         metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
         raise PipelineError(
             "No eligible records remain in Financials/Transport_Operations after filtering. "
-            "If this is a simulated test workbook (SIM_*), re-run with --allow-simulated."
+            "If this is a simulated test workbook (SIM_*), re-run with --allow-simulated or --data-mode simulated."
         )
+
+    # Validate target company existence before running calculations
+    available_companies = set()
+    for _df in (fin_df, to_df):
+        if _df is not None and not _df.empty and "company_id" in _df.columns:
+            for val in _df["company_id"].dropna():
+                cid = str(val).strip().upper()
+                if cid:
+                    available_companies.add(cid)
+
+    if target_upper not in available_companies:
+        metadata["pipeline_status"] = "failed_target_not_found"
+        metadata["available_companies"] = sorted(available_companies)
+        metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        raise PipelineError(
+            f"Target company '{target_upper}' not found in eligible input records. "
+            f"Available companies: {sorted(available_companies)}"
+        )
+
+    # Clean sheets dict so output workbook never retains excluded SIM_* rows
+    clean_sheets: Dict[str, pd.DataFrame] = dict(validation.sheets)
+    clean_sheets["Financials"] = fin_df
+    clean_sheets["Transport_Operations"] = to_df
+    clean_sheets["Market_Monthly"] = mkt_df
+    clean_sheets["Sources"] = sources_df
 
     # Step 3: Core financial ratios (51 standard + transport metrics)
     # apply_unit_multiplier=False because validate_workbook() already scaled money fields by `unit`.
@@ -463,7 +620,7 @@ def run_pipeline(
 
     # Step 8: Industry / peer benchmark
     is_standard_group5 = (
-        not allow_simulated
+        not is_sim_dataset
         and set(peers_tuple) == set(DEFAULT_GROUP_5_TICKERS)
         and target_upper in DEFAULT_GROUP_5_TICKERS
     )
@@ -532,10 +689,10 @@ def run_pipeline(
     metadata["capm_note"] = capm_note
     metadata["pipeline_status"] = "completed"
 
-    # Step 10: Write output Excel workbook
+    # Step 10: Write output Excel workbook (using cleaned sheets without excluded SIM_* rows)
     _write_output_workbook(
         output_path=output_workbook_path,
-        sheets=validation.sheets,
+        sheets=clean_sheets,
         ratio_results_df=ratio_results_df,
         benchmark_df=benchmark_df,
         cash_flow_summary_df=cf_summary,
@@ -552,6 +709,7 @@ def run_pipeline(
         ratio_results_df=ratio_results_df,
         benchmark_df=benchmark_df,
         financials_df=fin_df,
+        market_monthly_df=mkt_df,
         cash_flow_summary_df=cf_summary,
         dupont_summary_df=dupont_summary,
         dupont_decomp_df=dupont_decomp,
@@ -634,6 +792,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Allow SIM_* rows for demo/test runs (excluded by default in real mode).",
     )
     parser.add_argument(
+        "--data-mode",
+        default="auto",
+        choices=["auto", "real", "simulated"],
+        help="Dataset label mode: auto-detect synthetic markers (default), real, or simulated.",
+    )
+    parser.add_argument(
         "--skip-capm",
         action="store_true",
         help="Skip CAPM regression even if Market_Monthly has data.",
@@ -695,6 +859,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             analysis_years=years,
             base_year=args.base_year,
             allow_simulated=args.allow_simulated,
+            data_mode=args.data_mode,
             display_unit=args.display_unit,
             rf_annual_for_ke=args.rf_annual,
             erp_annual_for_ke=args.erp_annual,

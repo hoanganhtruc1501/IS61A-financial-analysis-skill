@@ -1,3 +1,6 @@
+> [!WARNING]
+> **CẢNH BÁO DỮ LIỆU MÔ PHỎNG / KIỂM THỬ:** Báo cáo này được sinh từ dữ liệu mô phỏng (data_mode=simulated được truyền rõ ràng), **KHÔNG PHẢI** báo cáo tài chính thực tế của doanh nghiệp niêm yết. Không sử dụng các số liệu này cho mục đích đầu tư hoặc nộp làm kết quả thực tế.
+
 # Báo cáo phân tích tình hình tài chính doanh nghiệp (Mẫu chuẩn IS61A)
 
 > **Lưu ý sử dụng mẫu:** Tệp này là **khung báo cáo (template)** dùng cho `scripts/generate_report.py` và biên soạn báo cáo IS61A (giai đoạn 2021–2025, có năm 2020 và mốc `2020-12` hỗ trợ). Mọi giá trị động dùng placeholder (`{{...}}`). Khi thiếu dữ liệu hoặc phép tính không hợp lệ, hiển thị **`N/A`** kèm mã `status` chuẩn (`ok`, `missing_input`, `zero_denominator`, `invalid_denominator`, `invalid_input`, `not_comparable`, `not_applicable`) và `warning` — **không** thay ô thiếu bằng `0`, **không** trộn dữ liệu mô phỏng (`SIM_*`) vào báo cáo thật, **không** chèn số liệu `TMS` thật chưa được xác minh.
@@ -12,7 +15,7 @@
 - **Giai đoạn phân tích:** `2021–2025` (năm `2020` và mốc giá `2020-12` chỉ dùng làm cơ sở số dư đầu kỳ / YoY / lợi suất đầu kỳ)
 - **Phạm vi BCTC & kiểm toán:** `consolidated` (`consolidated` / `separate`), kiểm toán: `True`, ý kiến kiểm toán: `Unqualified`, trình bày lại: `False`
 - **Tiền tệ & đơn vị lưu chuẩn:** `VND` (lưu máy `money` theo quy ước đã chốt, hiển thị báo cáo theo `triệu VND`, ví dụ `triệu VND` hoặc `tỷ VND`)
-- **Nguồn tham chiếu / commit / ngày lập:** `deterministic` | `f096459` | `PASS | Dữ liệu thực tế (đã lọc tách SIM_*)`
+- **Nguồn tham chiếu / commit / ngày lập:** `deterministic` | `5771378` | `PASS | DỮ LIỆU MÔ PHỎNG / KIỂM THỬ (KHÔNG PHẢI BCTC THỰC TẾ)`
 
 | Chỉ tiêu tóm tắt (2025) | Giá trị | Đơn vị hiển thị | So với kỳ trước | Benchmark (`peer_count=5`) | `status` | `warning` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
@@ -55,7 +58,7 @@
 | Dòng tiền | `ocf_margin`, `ocf_to_net_income`, `ocf_to_debt`, `FCF`, `capex_to_revenue` | `ocf_margin=17.80%; ocf_to_net_income=1.39 lần; ocf_to_debt=33.66%; FCF=155.17 (+1)` | `ocf_margin=17.80%; ocf_to_net_income=1.39 lần; ocf_to_debt=35.98%; FCF=182.94 (+1)` | `ocf_margin=17.80%; ocf_to_net_income=1.39 lần; ocf_to_debt=38.15%; FCF=210.70 (+1)` | `ocf_margin=17.80%; ocf_to_net_income=1.39 lần; ocf_to_debt=40.17%; FCF=238.47 (+1)` | `ocf_margin=17.80%; ocf_to_net_income=1.39 lần; ocf_to_debt=42.07%; FCF=266.24 (+1)` | `ratio` / `times` / `money` | `ok:5` | `Sử dụng trung vị mẫu so sánh (không phải trung vị toàn ngành)` |
 | Vốn lưu động & CCC | `DSO`, `DIO`, `DPO`, `CCC` (+ biến thể `*_CREDIT` tách riêng) | `DSO=40.7 ngày; DIO=42.6 ngày; DPO=36.3 ngày; CCC=47.0 ngày` | `DSO=36.8 ngày; DIO=38.5 ngày; DPO=32.8 ngày; CCC=42.5 ngày` | `DSO=33.5 ngày; DIO=35.1 ngày; DPO=29.9 ngày; CCC=38.7 ngày` | `DSO=30.8 ngày; DIO=32.3 ngày; DPO=27.5 ngày; CCC=35.6 ngày` | `DSO=28.5 ngày; DIO=29.8 ngày; DPO=25.4 ngày; CCC=32.9 ngày` | `days` / `times` | `missing_input:3, ok:4` | `Sử dụng trung vị mẫu so sánh (không phải trung vị toàn ngành); Thiếu avg_receivables hoặc credit_sales; Không có quan sát peer hợp lệ (peer_count=0)` |
 | Thị trường | `EPS`, `market_cap`, `PE`, `PB` (`price_date`: `2025-12-31`, phương pháp: `Giá đóng cửa ngày tham chiếu × số CP lưu hành cùng ngày`) | `EPS=4; market_cap=1,350,000.00; PE=7,238.61 lần; PB=1,015.04 lần` | `EPS=4; market_cap=1,350,000.00; PE=6,537.53 lần; PB=980.04 lần` | `EPS=5; market_cap=1,350,000.00; PE=5,960.26 lần; PB=947.37 lần` | `EPS=5; market_cap=1,350,000.00; PE=5,476.67 lần; PB=916.81 lần` | `EPS=5; market_cap=1,350,000.00; PE=5,075.19 lần; PB=888.16 lần` | `VND/share` / `VND` / `times` | `ok:4` | `Sử dụng trung vị mẫu so sánh (không phải trung vị toàn ngành)` |
-| Đặc thù vận tải | `port_utilization`, `port_revenue_per_teu`, `shipping_revenue_per_teu`, `revenue_per_ton`, `fuel_cost_ratio`, `segment_margin`, `fixed_asset_intensity`, `fleet_dwt_per_vessel`, `fleet_teu_per_vessel` | `fixed_asset_intensity=45.00%` | `fixed_asset_intensity=45.00%` | `fixed_asset_intensity=45.00%` | `fixed_asset_intensity=45.00%` | `fixed_asset_intensity=45.00%` | theo phân khúc | `ok:1` | `Sử dụng trung vị mẫu so sánh (không phải trung vị toàn ngành)` |
+| Đặc thù vận tải | `port_utilization`, `port_revenue_per_teu`, `shipping_revenue_per_teu`, `revenue_per_ton`, `fuel_cost_ratio`, `segment_margin`, `fixed_asset_intensity`, `fleet_dwt_per_vessel`, `fleet_teu_per_vessel` | `port_utilization__PORT=80.00%; port_revenue_per_teu__PORT=1,500; shipping_revenue_per_teu__PORT=4,000; revenue_per_ton__PORT=300 (+5)` | `port_utilization__PORT=80.00%; port_revenue_per_teu__PORT=1,500; shipping_revenue_per_teu__PORT=4,000; revenue_per_ton__PORT=300 (+5)` | `port_utilization__PORT=80.00%; port_revenue_per_teu__PORT=1,500; shipping_revenue_per_teu__PORT=4,000; revenue_per_ton__PORT=300 (+5)` | `port_utilization__PORT=80.00%; port_revenue_per_teu__PORT=1,500; shipping_revenue_per_teu__PORT=4,000; revenue_per_ton__PORT=300 (+5)` | `port_utilization__PORT=80.00%; port_revenue_per_teu__PORT=1,500; shipping_revenue_per_teu__PORT=4,000; revenue_per_ton__PORT=300 (+5)` | theo phân khúc | `ok:9` | `Sử dụng trung vị mẫu so sánh (không phải trung vị toàn ngành)` |
 
 ---
 
@@ -92,25 +95,25 @@
 | `ROS` | `12.80%` | `12.80%` | `12.80%` | `12.80%` | `+0.00 đpt` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
 | `ROE` | `16.90%` | `16.53%` | `16.90%` | `17.22%` | `+0.00 đpt` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
 | `ATO` | `0.66 lần` | `0.65 lần` | `0.66 lần` | `0.67 lần` | `0.00 lần` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
-| `current_ratio` | `N/A` | `1.60 lần` | `1.60 lần` | `1.60 lần` | `0.00 lần` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
-| `debt_to_equity` | `N/A` | `0.55 lần` | `0.55 lần` | `0.55 lần` | `0.00 lần` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
-| `ocf_margin` | `N/A` | `17.80%` | `17.80%` | `17.80%` | `+0.00 đpt` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
-| `CCC` | `N/A` | `32.9 ngày` | `32.9 ngày` | `32.9 ngày` | `0.0 ngày` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
+| `current_ratio` | `1.60 lần` | `1.60 lần` | `1.60 lần` | `1.60 lần` | `0.00 lần` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
+| `debt_to_equity` | `0.55 lần` | `0.55 lần` | `0.55 lần` | `0.55 lần` | `0.00 lần` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
+| `ocf_margin` | `17.80%` | `17.80%` | `17.80%` | `17.80%` | `+0.00 đpt` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
+| `CCC` | `32.9 ngày` | `32.9 ngày` | `32.9 ngày` | `32.9 ngày` | `0.0 ngày` | `5` | `Bằng hoặc trên trung vị (Q2–Q3)` |
 
 ---
 
 ## 7. Mô hình hồi quy và CAPM (bảng riêng ngoài `Ratio_Results`)
 
 - **Kỳ dữ liệu tháng (`Market_Monthly`):** `2021-01` – `2025-12` (mốc giá `2020-12` chỉ dùng tính lợi suất `2021-01`; `n_obs = 60`, tối thiểu `36`, khuyến nghị `60`).
-- **Chỉ số tham chiếu & Rf:** `N/A` | `Rf_annual` = `N/A` | Quy đổi tháng: `effective` | Covariance: `OLS` (`OLS` / `HC3` / `HAC`).
-- **Ước lượng chi phí vốn chủ sở hữu:** `Ke = Rf_annual + beta * ERP_annual` = `11.87%` (giả định `ERP_annual`: `N/A`, ngày định giá: `2025-12-31`, `status`: `ok`).
+- **Chỉ số tham chiếu & Rf:** `VN-Index` | `Rf_annual` = `4.00%` | Quy đổi tháng: `effective` | Covariance: `OLS` (`OLS` / `HC3` / `HAC`).
+- **Ước lượng chi phí vốn chủ sở hữu:** `Ke = Rf_annual + beta * ERP_annual` = `11.87%` (giả định `ERP_annual`: `7.00%`, ngày định giá: `2025-12-31`, `status`: `ok`).
 
 | Hạng mục CAPM | Giá trị | Sai số chuẩn / CI 95% | `t-stat` / `p-value` | Ghi chú / `warning` |
 | :--- | :---: | :---: | :---: | :--- |
-| `alpha` (tháng) | `N/A` | `N/A` (`[N/A, N/A]`) | `N/A` / `N/A` | `Không có` |
-| `beta` | `N/A` | `N/A` (`[N/A, N/A]`) | `N/A` / `N/A` | Không diễn giải là nhân quả hay toàn bộ rủi ro |
-| `R²` / `Adj. R²` / `F-stat` | `0.9057` / `0.9040` | `VIF = N/A` | `F = N/A` (`p = N/A`) | `OLS 1 biến (không có đa cộng tuyến)` |
-| Chẩn đoán (Breusch–Pagan / Breusch–Godfrey lag 1) | `N/A` / `N/A` | `lag = 1` | `p = N/A` / `N/A` | `VIF = 1.0 theo quy ước; không phát sinh đa cộng tuyến giữa nhiều biến độc lập` |
+| `alpha` (tháng) | `-0.001096` | `0.001969` (`[-0.0050, 0.0028]`) | `-0.557` / `0.5800` | `Không có` |
+| `beta` | `1.1241` | `0.0476` (`[1.0287, 1.2194]`) | `23.598` / `0.0000` | Không diễn giải là nhân quả hay toàn bộ rủi ro |
+| `R²` / `Adj. R²` / `F-stat` | `0.9057` / `0.9040` | `VIF = 1.00` | `F = 556.885` (`p = 0.0000`) | `OLS 1 biến (không có đa cộng tuyến)` |
+| Chẩn đoán (Breusch–Pagan / Breusch–Godfrey lag 1) | `0.054` / `2.002` | `lag = 1` | `p = 0.8170` / `0.1571` | `BP: Không đủ bằng chứng bác bỏ H0 ở mức 5%: chưa thấy phương sai thay đổi; BG: Không đủ bằng chứng bác bỏ H0 ở mức 5%: chưa thấy tự tương quan bậc 1` |
 
 ### 7.1. Thống kê mô tả các biến hồi quy
 
@@ -124,25 +127,25 @@
 
 | Biến | `R_i - Rf` | `R_m - Rf` | `risk_free_rate` | Ghi chú / `warning` |
 | :--- | :---: | :---: | :---: | :--- |
-| `R_i - Rf` | `1.00` | `N/A` | `N/A` | `N/A` |
-| `R_m - Rf` | `N/A` | `1.00` | `N/A` | `N/A` |
-| `risk_free_rate` | `N/A` | `N/A` | `1.00` | `N/A` |
+| `R_i - Rf` | `1.00` | `0.9517` | `N/A` | `Tương quan Pearson trên các tháng sạch` |
+| `R_m - Rf` | `0.9517` | `1.00` | `N/A` | `Tương quan Pearson trên các tháng sạch` |
+| `risk_free_rate` | `N/A` | `N/A` | `1.00` | `N/A nếu risk_free_rate không đổi trong kỳ` |
 
 ### 7.3. So sánh Beta của TMS với GMD, VSC, PVT và HAH
 
 | Mã DN | Kỳ ước lượng (`n_obs`) | `beta` | Sai số chuẩn / CI 95% | `R²` | Chênh lệch `beta` so với `TMS` | `status` | `warning` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `TMS` (mục tiêu) | `60` | `1.1241` | `N/A` (`[N/A, N/A]`) | `0.9057` | `0.00` | `ok` | `Không có` |
-| `GMD` | `60` | `0.8442` | `N/A` (`[N/A, N/A]`) | `0.9031` | `N/A` | `ok` | `Không có` |
-| `VSC` | `60` | `0.9570` | `N/A` (`[N/A, N/A]`) | `0.8658` | `N/A` | `ok` | `Không có` |
-| `PVT` | `60` | `1.1184` | `N/A` (`[N/A, N/A]`) | `0.8962` | `N/A` | `ok` | `Không có` |
-| `HAH` | `60` | `1.3675` | `N/A` (`[N/A, N/A]`) | `0.9352` | `N/A` | `ok` | `Không có` |
+| `TMS` (mục tiêu) | `60` | `1.1241` | `0.0476` (`[1.0287, 1.2194]`) | `0.9057` | `0.00` | `ok` | `Không có` |
+| `GMD` | `60` | `0.8442` | `0.0363` (`[0.7715, 0.9169]`) | `0.9031` | `-0.2799` | `ok` | `Không có` |
+| `VSC` | `60` | `0.9570` | `0.0419` (`[0.8732, 1.0408]`) | `0.8658` | `-0.1671` | `ok` | `Phát hiện tự tương quan (BG p < 0.05); báo thêm sai số chuẩn HAC_NW_lag3` |
+| `PVT` | `60` | `1.1184` | `0.0500` (`[1.0183, 1.2185]`) | `0.8962` | `-0.0057` | `ok` | `Không có` |
+| `HAH` | `60` | `1.3675` | `0.0473` (`[1.2729, 1.4621]`) | `0.9352` | `+0.2434` | `ok` | `Không có` |
 
 ### 7.4. Giải thích sự khác biệt về rủi ro thị trường giữa các doanh nghiệp
 
-- **Tóm tắt so sánh rủi ro hệ thống:** `Chưa đủ dữ liệu thị trường để so sánh beta.`
+- **Tóm tắt so sánh rủi ro hệ thống:** `So sánh beta trên tập tháng chung: TMS=1.1241, GMD=0.8442, VSC=0.9570, PVT=1.1184, HAH=1.3675.`
 - **Các yếu tố giải thích khác biệt (mô hình kinh doanh cảng/tàu/logistics, đòn bẩy tài chính, thanh khoản cổ phiếu, quy mô):** `Cần kiểm chứng mô hình kinh doanh, đòn bẩy và thanh khoản cổ phiếu khi có đủ chuỗi giá.`
-- **Cảnh báo diễn giải (`status` / `warning`):** `Không có` (không diễn giải `beta` là quan hệ nhân quả hay toàn bộ rủi ro của doanh nghiệp).
+- **Cảnh báo diễn giải (`status` / `warning`):** `Đã so sánh trên tập tháng chung; không diễn giải beta là nhân quả` (không diễn giải `beta` là quan hệ nhân quả hay toàn bộ rủi ro của doanh nghiệp).
 
 ---
 

@@ -2,6 +2,21 @@
 
 Tất cả các thay đổi đáng chú ý của dự án **IS61A — Financial Analysis Skill** được ghi nhận tại đây.
 
+## [1.0.1] - 2026-12-24 (branch: `work/integration-skill`, PR #21 review fixes)
+
+### Fixed
+- **Phát hiện & gắn nhãn dữ liệu mô phỏng (#1):** Bổ sung `--data-mode auto|real|simulated` trong `run_analysis.py` và cảnh báo đầu báo cáo trong `generate_report.py`; tự phát hiện cả dữ liệu mô phỏng dùng mã cổ phiếu thật (qua tên file, `source`, `Sources`).
+- **Ánh xạ chính xác các bảng CAPM (#2):** Sửa `_populate_capm_placeholders` đọc đúng schema dạng dài của `CAPM_Regression`, `CAPM_Metadata`, `CAPM_Diagnostics`, `CAPM_Correlation`, `CAPM_Comparison`, `CAPM_Cost_of_Equity`, `CAPM_Descriptive` và `market_index_id` từ `Market_Monthly`.
+- **Tái tạo báo cáo không mất dữ liệu (#3):** Bổ sung `regenerate_report_from_workbook(...)` khôi phục đầy đủ `CAPM_*`, `Validation_Log`, `Market_Monthly` và `Run_Metadata` khi chạy lại `generate_report.py`.
+- **Hỗ trợ mã đặc thù `__segment_id` (#4):** `_matching_metrics_for_group` hiển thị đúng các mã `metric__segment_id` mà không đổi mã chuẩn.
+- **Lọc sạch `SIM_*` khỏi workbook đầu ra ở chế độ thực tế (#5):** Đồng bộ lọc `SIM_*` trên `Financials`, `Market_Monthly`, `Transport_Operations` và `Sources`.
+- **Đồng bộ năm phân tích, năm gốc và tiêu đề (#6):** `_adapt_template_years` thay nhãn năm/bảng trong `report_template.md` theo đúng cấu hình thực tế.
+- **Kiểm tra doanh nghiệp mục tiêu (#7):** Dừng sớm với mã thoát `1` (`failed_target_not_found`) khi `--target-company` không tồn tại.
+- **Đóng `pd.ExcelFile` trong kiểm thử trên Windows (#8):** Dùng context manager `with` tại `tests/test_advanced_analysis.py` dòng 549.
+
+### Added
+- Bổ sung bộ kiểm thử hồi quy cho cả 8 vấn đề trong `tests/test_integration_pipeline.py`.
+
 ## [1.0.0] - 2026-12-24 (branch: `work/integration-skill`)
 
 ### Added
